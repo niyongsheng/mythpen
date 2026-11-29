@@ -5,15 +5,25 @@ import { isTauri } from '@/lib/runtime'
 import { useUpdateStore } from '@/stores/useUpdateStore'
 
 const DOWNLOAD_URL = 'https://mythpen.looplooptech.com/#download'
+const RELEASE_TAG_BASE = 'https://github.com/niyongsheng/mythpen/releases/tag'
 
-function openDownloadPage() {
+/** Release notes URL for a version; updater versions have no "v" prefix. */
+function releaseTagUrl(version: string): string {
+  return `${RELEASE_TAG_BASE}/${version.startsWith('v') ? version : `v${version}`}`
+}
+
+function openExternal(url: string) {
   if (!isTauri) {
-    window.open(DOWNLOAD_URL, '_blank', 'noopener')
+    window.open(url, '_blank', 'noopener')
     return
   }
-  open(DOWNLOAD_URL).catch(() => {
-    window.open(DOWNLOAD_URL, '_blank', 'noopener')
+  open(url).catch(() => {
+    window.open(url, '_blank', 'noopener')
   })
+}
+
+function openDownloadPage() {
+  openExternal(DOWNLOAD_URL)
 }
 
 /**
@@ -40,6 +50,7 @@ export function UpdatePrompt() {
   if (status !== 'available' && status !== 'downloading' && status !== 'ready' && status !== 'error') return null
 
   const title = status === 'error' ? t('update.failedTitle') : t('update.title', { version })
+  const releaseUrl = version ? releaseTagUrl(version) : ''
   const description =
     status === 'error'
       ? error
@@ -47,7 +58,7 @@ export function UpdatePrompt() {
         ? t('update.downloading', { percent: progress })
         : status === 'ready'
           ? t('update.ready')
-          : t('update.availableDesc')
+          : ''
 
   return (
     <div className="fixed bottom-16 right-4 z-[260] w-[340px] max-w-[calc(100vw-2rem)] rounded-xl bg-[var(--canvas-card)] border border-[var(--hairline-light)] shadow-2xl p-4">
@@ -55,11 +66,27 @@ export function UpdatePrompt() {
         <Download className="w-4 h-4 mt-0.5 text-[var(--accent-gold)] shrink-0" />
         <div className="flex-1 min-w-0">
           <div className="text-[14px] font-medium text-[var(--ink)]">{title}</div>
-          <div
-            className={`text-[12px] mt-0.5 ${status === 'error' ? 'text-[var(--error)]' : 'text-[var(--ink-tertiary)]'}`}
-          >
-            {description}
-          </div>
+          {description && (
+            <div
+              className={`text-[12px] mt-0.5 ${status === 'error' ? 'text-[var(--error)]' : 'text-[var(--ink-tertiary)]'}`}
+            >
+              {description}
+            </div>
+          )}
+          {releaseUrl && (
+            <a
+              href={releaseUrl}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="mt-1 inline-block text-[12px] text-[var(--accent-gold)] underline underline-offset-2"
+              onClick={(event) => {
+                event.preventDefault()
+                openExternal(releaseUrl)
+              }}
+            >
+              {t('update.releaseNotes')}
+            </a>
+          )}
         </div>
         {status !== 'downloading' && (
           <button
