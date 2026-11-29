@@ -263,6 +263,13 @@
     "apiKey": "API Key",
     "model": "Modello",
     "maxTokens": "Token massimi in output",
+    "aiFontSize": "Dimensione testo",
+    "aiFontSizeDesc": "Trascina lo slider per ridimensionare il testo delle conversazioni con l'IA",
+    "aiChat": "Chat IA",
+    "aiChatStyle": "Stile pannello",
+    "aiChatStyleDesc": "Fluttua sopra la pagina o ancorato a destra",
+    "aiChatStyleFloat": "Fluttuante",
+    "aiChatStyleDock": "Fisso",
     "testConnection": "Verifica connessione",
     "done": "Fatto",
     "footer": "Mythpen · Local-first · Sicuro ed efficiente",
@@ -781,7 +788,6 @@
   },
   "update": {
     "title": "La versione {version} è disponibile",
-    "availableDesc": "L'app si riavvierà dopo l'installazione dell'aggiornamento.",
     "download": "Aggiorna ora",
     "later": "Più tardi",
     "downloading": "Download dell'aggiornamento… {percent}%",
@@ -791,6 +797,7 @@
     "installFailed": "Aggiornamento non riuscito: {message}",
     "retry": "Riprova",
     "unsupported": "L'aggiornamento automatico è disponibile solo nell'app desktop",
-    "manual": "Aggiorna manualmente"
+    "manual": "Aggiorna manualmente",
+    "releaseNotes": "Vedi dettagli"
   }
 }

@@ -63,7 +63,9 @@ export function ThinkingBlock({ text, live = false, defaultOpen = false }: Think
       <div
         ref={bodyRef}
         onScroll={handleScroll}
-        className="border-t border-[var(--hairline)] px-2.5 py-2 text-[11px] leading-[1.7] text-[var(--ink-tertiary)] bg-[var(--canvas-elevated)] max-h-60 overflow-y-auto custom-scrollbar"
+        className="border-t border-[var(--hairline)] px-2.5 py-2 leading-[1.7] text-[var(--ink-tertiary)] bg-[var(--canvas-elevated)] max-h-60 overflow-y-auto custom-scrollbar"
+        // Follows the AI chat font-size setting; 2px smaller than message text.
+        style={{ fontSize: 'calc(var(--ai-font-size, 13px) - 2px)' }}
       >
         {open && <MarkdownContent content={text} />}
       </div>

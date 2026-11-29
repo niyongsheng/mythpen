@@ -186,6 +186,10 @@ export interface AppSettings {
   theme: 'dark' | 'light' | 'eyecare'
   editorFontSize: number
   editorFontFamily: string
+  /** Font size of AI conversation content, in px. */
+  aiFontSize: number
+  /** How the AI panel takes space: float over the page or dock beside it. */
+  aiChatStyle: 'float' | 'dock'
   autoSaveInterval: number
   soundEffect: SoundEffect
   backupEnabled: boolean

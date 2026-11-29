@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { AIPanelShell } from '@/components/AIPanel'
 import { BottomStatusbar } from '@/components/BottomStatusbar'
 import { NewProjectDialog } from '@/components/NewProjectDialog'
@@ -60,8 +60,11 @@ function App() {
   const loadProjects = useProjectStore((s) => s.loadProjects)
   const loadChapters = useChapterStore((s) => s.loadChapters)
   const loadSettings = useSettingsStore((s) => s.loadFromServer)
+  const aiChatStyle = useSettingsStore((s) => s.settings.aiChatStyle)
   const setRightPanelWidth = useUIStore((s) => s.setRightPanelWidth)
   const setSidebarWidth = useUIStore((s) => s.setSidebarWidth)
+  const rightPanelVisible = useUIStore((s) => s.rightPanelVisible)
+  const pageAreaRef = useRef<HTMLDivElement | null>(null)
   const autoCheckForUpdates = useUpdateStore((s) => s.autoCheck)
   const { toasts, show: showToast, dismiss: dismissToast } = useToast()
 
@@ -155,6 +158,27 @@ function App() {
     return () => window.removeEventListener('resize', handleResize)
   }, [])
 
+  // Floating and docked panels have different width budgets; re-clamp both
+  // sides (and the sidebar reservation) when the style changes.
+  useEffect(() => {
+    const state = useUIStore.getState()
+    state.setRightPanelWidth(state.rightPanelWidth)
+    state.setSidebarWidth(state.sidebarWidth)
+  }, [aiChatStyle])
+
+  // A floating AI panel behaves like a popover: clicking the page area left of
+  // it collapses the panel. Docked panels keep their layout column instead.
+  useEffect(() => {
+    const el = pageAreaRef.current
+    if (!el || aiChatStyle !== 'float' || !rightPanelVisible) return
+    const handlePointerDown = (event: PointerEvent) => {
+      if (event.button !== 0) return
+      useUIStore.getState().closeRightPanel()
+    }
+    el.addEventListener('pointerdown', handlePointerDown)
+    return () => el.removeEventListener('pointerdown', handlePointerDown)
+  }, [aiChatStyle, rightPanelVisible])
+
   return (
     <>
       <Titlebar />
@@ -166,9 +190,12 @@ function App() {
             <Sidebar />
             <div className="flex-1 flex flex-col min-w-0 min-h-0">
               {/* App view with pages */}
-              <div className="flex flex-1 min-w-0 min-h-0">
-                {/* Page content + AI panel */}
-                <div className={`flex-1 flex flex-col min-w-[640px] min-h-0 ${showProjectList ? 'hidden' : 'flex'}`}>
+              <div className={`flex flex-1 min-w-0 min-h-0 ${aiChatStyle === 'float' ? 'relative' : ''}`}>
+                {/* Page content — a floating AI panel overlays it on the right */}
+                <div
+                  ref={pageAreaRef}
+                  className={`flex-1 flex flex-col min-h-0 ${aiChatStyle === 'float' ? 'min-w-0' : 'min-w-[640px]'} ${showProjectList ? 'hidden' : 'flex'}`}
+                >
                   {Object.entries(PAGES)
                     .filter(([id]) => id === activePage || mountedPages.has(id))
                     .map(([id, page]) => (

@@ -263,6 +263,13 @@
     "apiKey": "API Key",
     "model": "模型",
     "maxTokens": "最大輸出 Token",
+    "aiFontSize": "對話字級",
+    "aiFontSizeDesc": "調整 AI 對話內容的字級",
+    "aiChat": "AI 對話",
+    "aiChatStyle": "對話樣式",
+    "aiChatStyleDesc": "浮動在頁面上方，或固定佔據右側空間",
+    "aiChatStyleFloat": "浮動",
+    "aiChatStyleDock": "固定",
     "testConnection": "測試連線",
     "done": "完成",
     "footer": "Mythpen · 本機資料 · 安全高效",
@@ -781,7 +788,6 @@
   },
   "update": {
     "title": "發現新版本 v{version}",
-    "availableDesc": "安裝完成後需要重新啟動應用程式。",
     "download": "立即更新",
     "later": "稍後",
     "downloading": "正在下載更新… {percent}%",
@@ -791,6 +797,7 @@
     "installFailed": "更新失敗：{message}",
     "retry": "重試",
     "unsupported": "自動更新僅支援桌面應用程式",
-    "manual": "手動更新"
+    "manual": "手動更新",
+    "releaseNotes": "查看詳情"
   }
 }

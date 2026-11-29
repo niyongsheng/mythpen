@@ -263,6 +263,13 @@
     "apiKey": "API Key",
     "model": "モデル",
     "maxTokens": "最大出力Token",
+    "aiFontSize": "文字サイズ",
+    "aiFontSizeDesc": "スライダーで AI 会話本文の文字サイズを調整",
+    "aiChat": "AI チャット",
+    "aiChatStyle": "パネル表示",
+    "aiChatStyleDesc": "ページ上に浮かせるか、右側に固定します",
+    "aiChatStyleFloat": "フローティング",
+    "aiChatStyleDock": "固定",
     "testConnection": "接続テスト",
     "done": "完了",
     "footer": "Mythpen · ローカルデータ · 安全・高速",
@@ -781,7 +788,6 @@
   },
   "update": {
     "title": "新しいバージョン v{version} が見つかりました",
-    "availableDesc": "インストール完了後、アプリの再起動が必要です。",
     "download": "今すぐ更新",
     "later": "後で",
     "downloading": "アップデートをダウンロード中… {percent}%",
@@ -791,6 +797,7 @@
     "installFailed": "アップデートに失敗しました：{message}",
     "retry": "再試行",
     "unsupported": "自動アップデートはデスクトップアプリのみ対応しています",
-    "manual": "手動更新"
+    "manual": "手動更新",
+    "releaseNotes": "詳細を見る"
   }
 }

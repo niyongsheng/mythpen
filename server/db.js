@@ -356,6 +356,8 @@ const SETTING_SCHEMA = {
   ui_language: { type: 'enum', values: ['zh', 'zh-TW', 'en', 'ja', 'ko', 'fr', 'es', 'ru', 'de', 'it', 'pt', 'system'], default: 'system' },
   theme: { type: 'enum', values: ['dark', 'light', 'eyecare'], default: 'dark' },
   editor_font_size: { type: 'number', default: 17, min: 14, max: 24 },
+  ai_font_size: { type: 'number', default: 13, min: 12, max: 20 },
+  ai_chat_style: { type: 'enum', values: ['float', 'dock'], default: 'float' },
   editor_font_family: {
     type: 'string',
     default: "'Noto Serif SC', 'Source Han Serif SC', 'STSong', Georgia, serif",

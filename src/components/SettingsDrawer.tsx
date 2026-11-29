@@ -5,6 +5,7 @@ import {
   EyeOff,
   FlaskConical,
   Globe,
+  MessageSquare,
   Palette,
   Pen,
   Play,
@@ -290,6 +291,42 @@ export function SettingsDrawer() {
                 ]}
                 onChange={handleFontFamilyChange}
               />
+            </SettingRow>
+          </div>
+
+          {/* ── AI Chat ── */}
+          <div className="mb-7">
+            <div className="text-[11px] font-medium text-[var(--ink-mute)] tracking-[0.06em] uppercase mb-3">
+              <MessageSquare className="w-3.5 h-3.5 inline-block mr-1" /> {t('settings.aiChat')}
+            </div>
+            <SettingRow label={t('settings.aiChatStyle')} desc={t('settings.aiChatStyleDesc')}>
+              <Select<'float' | 'dock'>
+                ariaLabel={t('settings.aiChatStyle')}
+                className="w-[110px]"
+                value={settings.aiChatStyle}
+                options={[
+                  { value: 'float', label: t('settings.aiChatStyleFloat') },
+                  { value: 'dock', label: t('settings.aiChatStyleDock') },
+                ]}
+                onChange={(value) => updateSetting('aiChatStyle', value)}
+              />
+            </SettingRow>
+            <SettingRow label={t('settings.aiFontSize')} desc={t('settings.aiFontSizeDesc')}>
+              <div className="flex items-center gap-2">
+                <input
+                  type="range"
+                  min={12}
+                  max={20}
+                  step={1}
+                  aria-label={t('settings.aiFontSize')}
+                  className="range-slider w-[100px]"
+                  value={settings.aiFontSize}
+                  onChange={(e) => updateSetting('aiFontSize', Number(e.target.value))}
+                />
+                <span className="w-[34px] text-right font-mono text-[12px] text-[var(--ink-tertiary)]">
+                  {settings.aiFontSize}px
+                </span>
+              </div>
             </SettingRow>
           </div>
 

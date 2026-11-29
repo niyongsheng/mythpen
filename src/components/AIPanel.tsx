@@ -20,6 +20,7 @@ import { useProjectName } from '@/lib/useProjectData'
 import { useAgentStore } from '@/stores/useAgentStore'
 import { useChapterStore } from '@/stores/useChapterStore'
 import { useProjectStore } from '@/stores/useProjectStore'
+import { useSettingsStore } from '@/stores/useSettingsStore'
 import { useUIStore } from '@/stores/useUIStore'
 
 // Per-run bookkeeping that must survive project switches. Runs themselves live
@@ -37,6 +38,8 @@ const runKey = (project: string, sessionId: string) => `${project}\u0000${sessio
 // Collab runs create entities over many rounds. Flush page refreshes while the
 // run is still streaming instead of waiting for it to finish.
 const PROGRESSIVE_REFRESH_MS = 1000
+// The composer grows with its content, then scrolls at this height.
+const INPUT_MAX_HEIGHT = 160
 // Chapter/foreshadow stay on the end-of-run refresh: the sidebar tree is fed
 // by the chapter store, and Consistency re-runs its local check on these.
 const PROGRESSIVE_SKIP = new Set<EntityType>(['chapter', 'foreshadow'])
@@ -125,6 +128,89 @@ function takeModifiedEntities(key: string): Set<EntityType> {
   return modified
 }
 
+type ToolKind = 'read' | 'create' | 'update' | 'delete'
+
+const TOOL_TYPE_COLOR: Record<ToolKind, string> = {
+  read: 'var(--info)',
+  create: 'var(--success)',
+  update: 'var(--warning)',
+  delete: 'var(--error)',
+}
+
+/** Tool name prefix → colored indicator kind. */
+function toolKind(name: string): ToolKind {
+  if (name.startsWith('list_') || name.startsWith('get_')) return 'read'
+  if (name.startsWith('create_')) return 'create'
+  if (name.startsWith('update_')) return 'update'
+  if (name.startsWith('delete_')) return 'delete'
+  return 'read'
+}
+
+/** First two arguments, shortened for the collapsed row. */
+function formatToolArgs(args: any, noParams: string): string {
+  if (!args || Object.keys(args).length === 0) return noParams
+  return Object.entries(args)
+    .slice(0, 2)
+    .map(([k, v]) => `${k}=${typeof v === 'string' ? (v.length > 20 ? `${v.slice(0, 20)}...` : v) : JSON.stringify(v)}`)
+    .join(', ')
+}
+
+/**
+ * One expandable tool call. Live runs show it as a card in the tool chain;
+ * finished messages show it inline inside the answer bubble. Both expand to
+ * reveal the full arguments and result.
+ */
+function ToolCallItem({ tc, variant = 'card' }: { tc: any; variant?: 'card' | 'inline' }) {
+  const { t } = useT()
+  const card = variant === 'card'
+  const running = tc.status === 'running'
+  const color = tc.result?.error ? 'var(--error)' : TOOL_TYPE_COLOR[toolKind(tc.name)]
+
+  return (
+    <details
+      className={
+        card
+          ? 'group rounded-[var(--radius-sm)] bg-[var(--canvas-card)] border border-[var(--hairline)] overflow-hidden'
+          : 'group rounded bg-[var(--canvas-mid)] overflow-hidden'
+      }
+    >
+      <summary
+        className={
+          card
+            ? 'flex items-center gap-2 px-2.5 py-1.5 cursor-pointer text-[12px] select-none hover:bg-[var(--canvas-elevated)] transition-colors'
+            : 'flex items-center gap-1.5 px-2 py-1 cursor-pointer text-[11px] select-none hover:bg-[var(--canvas-elevated)] transition-colors'
+        }
+      >
+        <span
+          className={`${card ? 'w-[6px] h-[6px]' : 'w-[5px] h-[5px]'} rounded-full shrink-0 ${running ? 'animate-pulse' : ''}`}
+          style={{ background: color, opacity: running ? 0.6 : 1 }}
+        />
+        <span className="font-medium text-[var(--ink)]">{tc.name}</span>
+        <span className="text-[var(--ink-tertiary)] truncate flex-1 min-w-0">
+          {running ? t('ai.executing') : formatToolArgs(tc.arguments, t('ai.noParams'))}
+        </span>
+        <span className="ml-auto flex items-center gap-1 shrink-0">
+          {tc.result && !tc.result.error && <span className="text-[var(--success)]">✓</span>}
+          {tc.result?.error && <span className="text-[var(--error)]">✗</span>}
+          <span className="text-[var(--ink-mute)] text-[10px] group-open:hidden">▼</span>
+        </span>
+      </summary>
+      <div className="border-t border-[var(--hairline)] px-2.5 py-2 text-[11px] leading-[1.5] font-mono text-[var(--ink-secondary)] bg-[var(--canvas-elevated)] max-h-40 overflow-y-auto custom-scrollbar">
+        <div className="text-[var(--ink-mute)] mb-1">{t('ai.params')}</div>
+        <pre className="whitespace-pre-wrap break-all mb-2">{JSON.stringify(tc.arguments, null, 2)}</pre>
+        {tc.result && (
+          <>
+            <div className={`mb-1 ${tc.result.error ? 'text-[var(--error)]' : 'text-[var(--ink-mute)]'}`}>
+              {tc.result.error ? t('ai.errorLabel') : t('ai.result')}
+            </div>
+            <pre className="whitespace-pre-wrap break-all">{JSON.stringify(tc.result, null, 2)}</pre>
+          </>
+        )}
+      </div>
+    </details>
+  )
+}
+
 /** Notify pages and reload stores affected by a finished/cancelled run. */
 function refreshAfterRun(
   project: string,
@@ -175,8 +261,10 @@ function AIPanelContent() {
   } = useAgentStore()
   const currentChapter = useChapterStore((s) => s.currentChapter)
   const project = useProjectName()
+  const aiFontSize = useSettingsStore((s) => s.settings.aiFontSize)
   const [input, setInput] = useState('')
   const [showConsistency, setShowConsistency] = useState(() => !localStorage.getItem('mythpen-hide-consistency'))
+  const inputRef = useRef<HTMLTextAreaElement | null>(null)
   const msgEndRef = useRef<HTMLDivElement | null>(null)
   const scrollContainerRef = useRef<HTMLDivElement | null>(null)
   const msgIdCounter = useRef(0)
@@ -294,6 +382,32 @@ function AIPanelContent() {
     }
   }, [messages, streamText, toolCalls, reasoningText])
 
+  // Grow the composer with its content, clamped to INPUT_MAX_HEIGHT.
+  const resizeInput = useCallback(() => {
+    const el = inputRef.current
+    if (!el) return
+    el.style.height = 'auto'
+    el.style.height = `${Math.min(el.scrollHeight, INPUT_MAX_HEIGHT)}px`
+  }, [])
+
+  useEffect(() => {
+    resizeInput()
+  }, [input, resizeInput])
+
+  // Text re-wraps when the floating panel is resized; re-measure on width change.
+  useEffect(() => {
+    const el = inputRef.current
+    if (!el) return
+    let lastWidth = el.clientWidth
+    const observer = new ResizeObserver(() => {
+      if (el.clientWidth === lastWidth) return
+      lastWidth = el.clientWidth
+      resizeInput()
+    })
+    observer.observe(el)
+    return () => observer.disconnect()
+  }, [resizeInput])
+
   // Load sessions and messages when project changes, auto-create session if none exists
   useEffect(() => {
     sessionsLoadedRef.current = false
@@ -319,32 +433,6 @@ function AIPanelContent() {
       }
     })
   }, [project])
-
-  // Tool type detection for colored indicators
-  const getToolType = (name: string): 'read' | 'create' | 'update' | 'delete' => {
-    if (name.startsWith('list_') || name.startsWith('get_')) return 'read'
-    if (name.startsWith('create_')) return 'create'
-    if (name.startsWith('update_')) return 'update'
-    if (name.startsWith('delete_')) return 'delete'
-    return 'read'
-  }
-  const toolTypeColor: Record<string, string> = {
-    read: 'var(--info)',
-    create: 'var(--success)',
-    update: 'var(--warning)',
-    delete: 'var(--error)',
-  }
-
-  // Format tool arguments for compact display
-  const formatToolArgs = (args: any) => {
-    if (!args || Object.keys(args).length === 0) return t('ai.noParams')
-    const entries = Object.entries(args).slice(0, 2)
-    return entries
-      .map(
-        ([k, v]) => `${k}=${typeof v === 'string' ? (v.length > 20 ? v.slice(0, 20) + '...' : v) : JSON.stringify(v)}`,
-      )
-      .join(', ')
-  }
 
   const stopTask = () => {
     if (!project || !currentSessionId) return
@@ -610,7 +698,10 @@ function AIPanelContent() {
   ]
 
   return (
-    <aside className="w-full h-full bg-[var(--canvas-soft)] border-l border-[var(--hairline)] flex flex-col min-h-0 relative">
+    <aside
+      className="w-full h-full bg-[var(--canvas-soft)] border-l border-[var(--hairline)] flex flex-col min-h-0 relative"
+      style={{ '--ai-font-size': `${aiFontSize}px` } as React.CSSProperties}
+    >
       {/* Resize handle */}
       <div
         className="absolute left-0 top-0 bottom-0 w-[4px] cursor-col-resize z-10 transition-colors hover:bg-[var(--accent-gold)] active:bg-[var(--accent-gold)]"
@@ -734,7 +825,7 @@ function AIPanelContent() {
         {/* Messages */}
         <div className="px-4">
           {messages.length === 0 && !streamText && !reasoningText && (
-            <div className="text-[13px] text-[var(--ink-tertiary)] leading-[1.6] mb-2 p-3 rounded-lg bg-[var(--canvas-card)]">
+            <div className="text-[length:var(--ai-font-size)] text-[var(--ink-tertiary)] leading-[1.6] mb-2 p-3 rounded-lg bg-[var(--canvas-card)]">
               <Lightbulb className="w-3.5 h-3.5 inline-block mr-1" />
               {t('ai.welcomeMessage')}
             </div>
@@ -743,33 +834,21 @@ function AIPanelContent() {
             <div key={msg.id}>
               {msg.role === 'user' && (
                 <div className="mb-2 flex justify-end">
-                  <div className="max-w-[85%] p-2.5 rounded-lg text-[13px] leading-[1.6] bg-[var(--canvas-elevated)] text-[var(--ink)]">
+                  <div className="max-w-[85%] p-2.5 rounded-lg text-[length:var(--ai-font-size)] leading-[1.6] bg-[var(--canvas-elevated)] text-[var(--ink)]">
                     <MarkdownContent content={msg.content} />
                   </div>
                 </div>
               )}
               {msg.role === 'ai' && (msg.content || msg.reasoning) && (
                 <div
-                  className={`p-2.5 rounded-lg text-[13px] leading-[1.6] mb-2 ${mutedMessagePrefixes.some((prefix) => prefix && (msg.content || '').startsWith(prefix)) ? 'text-[var(--ink-secondary)]' : 'bg-[var(--canvas-card)] text-[var(--ink-secondary)]'}`}
+                  className={`p-2.5 rounded-lg text-[length:var(--ai-font-size)] leading-[1.6] mb-2 ${mutedMessagePrefixes.some((prefix) => prefix && (msg.content || '').startsWith(prefix)) ? 'text-[var(--ink-secondary)]' : 'bg-[var(--canvas-card)] text-[var(--ink-secondary)]'}`}
                 >
                   {msg.reasoning && <ThinkingBlock text={msg.reasoning} />}
-                  {/* Inline tool calls */}
+                  {/* Inline tool calls — expandable, same as the live chain */}
                   {msg.toolCalls && msg.toolCalls.length > 0 && (
                     <div className="mb-1.5 space-y-[2px]">
                       {msg.toolCalls.map((tc: any) => (
-                        <div
-                          key={tc.id}
-                          className="flex items-center gap-1.5 px-2 py-1 rounded text-[11px] bg-[var(--canvas-mid)]"
-                        >
-                          <span
-                            className="w-[5px] h-[5px] rounded-full shrink-0"
-                            style={{ background: toolTypeColor[getToolType(tc.name)] || 'var(--info)' }}
-                          />
-                          <span className="font-medium text-[var(--ink)]">{tc.name}</span>
-                          <span className="text-[var(--ink-tertiary)] truncate">{formatToolArgs(tc.arguments)}</span>
-                          {tc.result && !tc.result.error && <span className="ml-auto text-[var(--success)]">✓</span>}
-                          {tc.result?.error && <span className="ml-auto text-[var(--error)]">✗</span>}
-                        </div>
+                        <ToolCallItem key={tc.id} tc={tc} variant="inline" />
                       ))}
                     </div>
                   )}
@@ -786,44 +865,7 @@ function AIPanelContent() {
                 {t('ai.toolCalls')}
               </div>
               {toolCalls.map((tc) => (
-                <details
-                  key={tc.id}
-                  className="group rounded-[var(--radius-sm)] bg-[var(--canvas-card)] border border-[var(--hairline)] overflow-hidden"
-                >
-                  <summary className="flex items-center gap-2 px-2.5 py-1.5 cursor-pointer text-[12px] select-none hover:bg-[var(--canvas-elevated)] transition-colors">
-                    <span
-                      className={`w-[6px] h-[6px] rounded-full shrink-0 ${
-                        tc.status === 'running' ? 'animate-pulse' : ''
-                      }`}
-                      style={{
-                        background:
-                          tc.status === 'running'
-                            ? toolTypeColor[getToolType(tc.name)] || 'var(--info)'
-                            : tc.result?.error
-                              ? 'var(--error)'
-                              : toolTypeColor[getToolType(tc.name)] || 'var(--info)',
-                        opacity: tc.status === 'running' ? 0.6 : 1,
-                      }}
-                    />
-                    <span className="font-medium text-[var(--ink)]">{tc.name}</span>
-                    <span className="text-[var(--ink-tertiary)] truncate flex-1 min-w-0">
-                      {tc.status === 'running' ? t('ai.executing') : formatToolArgs(tc.arguments)}
-                    </span>
-                    <span className="text-[var(--ink-mute)] text-[10px] group-open:hidden">▼</span>
-                  </summary>
-                  <div className="border-t border-[var(--hairline)] px-2.5 py-2 text-[11px] leading-[1.5] font-mono text-[var(--ink-secondary)] bg-[var(--canvas-elevated)] max-h-40 overflow-y-auto custom-scrollbar">
-                    <div className="text-[var(--ink-mute)] mb-1">{t('ai.params')}</div>
-                    <pre className="whitespace-pre-wrap break-all mb-2">{JSON.stringify(tc.arguments, null, 2)}</pre>
-                    {tc.result && (
-                      <>
-                        <div className={`mb-1 ${tc.result.error ? 'text-[var(--error)]' : 'text-[var(--ink-mute)]'}`}>
-                          {tc.result.error ? t('ai.errorLabel') : t('ai.result')}
-                        </div>
-                        <pre className="whitespace-pre-wrap break-all">{JSON.stringify(tc.result, null, 2)}</pre>
-                      </>
-                    )}
-                  </div>
-                </details>
+                <ToolCallItem key={tc.id} tc={tc} />
               ))}
             </div>
           )}
@@ -835,7 +877,7 @@ function AIPanelContent() {
 
           {/* Streaming content */}
           {streamText && (
-            <div className="p-2.5 rounded-lg text-[13px] leading-[1.6] mb-2 text-[var(--accent-gold-soft)] bg-[var(--accent-gold-soft-bg)]">
+            <div className="p-2.5 rounded-lg text-[length:var(--ai-font-size)] leading-[1.6] mb-2 text-[var(--accent-gold-soft)] bg-[var(--accent-gold-soft-bg)]">
               <div className="text-[10px] text-[var(--ink-mute)] mb-1 uppercase font-mono">
                 {t('ai.generatingTitle')}
               </div>
@@ -849,12 +891,14 @@ function AIPanelContent() {
       </div>
 
       {/* Chat input */}
-      <div className="px-4 pb-4 pt-0 shrink-0">
+      <div className="px-4 pb-2 shrink-0">
         <div className="flex items-end gap-2 bg-[var(--canvas-card)] border border-[var(--hairline)] rounded-lg p-[6px_8px] transition-colors focus-within:border-[var(--accent-gold)]">
           <textarea
+            ref={inputRef}
             id="ai-chat-input"
             name="ai-chat-input"
-            className="flex-1 bg-transparent border-none outline-none resize-none font-sans text-[13px] text-[var(--ink)] leading-[1.5] max-h-20 min-h-5"
+            className="flex-1 bg-transparent border-none outline-none resize-none overflow-y-auto font-sans text-[13px] text-[var(--ink)] leading-[1.5] min-h-5"
+            style={{ maxHeight: INPUT_MAX_HEIGHT }}
             placeholder={mode === 'collab' ? t('ai.placeholderCollab') : t('ai.placeholderWriting')}
             rows={1}
             value={input}
@@ -901,7 +945,7 @@ function AIPanelContent() {
             </button>
           )}
         </div>
-        <div className="text-[11px] text-[var(--ink-mute)] mt-1.5 pl-1 font-sans">
+        <div className="text-[11px] text-[var(--ink-mute)] mt-1 pl-1 font-sans">
           <kbd className="bg-[var(--canvas-mid)] px-[5px] py-[1px] rounded-[3px] font-sans text-[10px] text-[var(--ink-tertiary)]">
             Enter
           </kbd>{' '}
@@ -962,14 +1006,17 @@ function AIPanelContent() {
 const AIPanel = memo(AIPanelContent)
 
 /**
- * Width-animated shell for the AI panel. Keeps the panel mounted during the
- * 300ms close transition, then unmounts it so streaming/timer effects stop.
- * The inner content keeps its full width while the shell collapses, avoiding
- * a reflow flash.
+ * Width-animated shell for the AI panel. In floating style it overlays the
+ * page area on the right (like the settings drawer); in docked style it takes
+ * its own column and squeezes the page. Either way it keeps the panel mounted
+ * during the 300ms close transition, then unmounts it so streaming/timer
+ * effects stop. The inner content keeps its full width while the shell
+ * collapses, avoiding a reflow flash.
  */
 export function AIPanelShell() {
   const visible = useUIStore((s) => s.rightPanelVisible)
   const resizing = useUIStore((s) => s.rightPanelResizing)
+  const floating = useSettingsStore((s) => s.settings.aiChatStyle !== 'dock')
   // Two frames: the first paints the collapsed width, the second starts the
   // transition. A drag interrupted by the panel closing must not disable the
   // next open/close transition, so reset it on exit.
@@ -982,10 +1029,13 @@ export function AIPanelShell() {
 
   return (
     <div
-      className={`shrink-0 overflow-hidden will-change-[width,opacity] ${
+      className={`${floating ? 'absolute top-0 right-0 bottom-0 z-30' : 'shrink-0'} overflow-hidden will-change-[width,opacity] ${
         resizing ? 'transition-none' : 'transition-[width,opacity] duration-300 ease-out'
-      } ${entered ? 'opacity-100' : 'opacity-0'}`}
-      style={{ width: entered ? 'var(--right-panel-w)' : '0px' }}
+      } ${entered ? 'opacity-100' : 'opacity-0 pointer-events-none'}`}
+      style={{
+        width: entered ? 'var(--right-panel-w)' : '0px',
+        boxShadow: floating ? '-16px 0 40px -20px rgba(0, 0, 0, 0.5)' : 'none',
+      }}
       aria-hidden={!entered}
     >
       <div className="h-full w-[var(--right-panel-w)]">

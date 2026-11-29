@@ -263,6 +263,13 @@
     "apiKey": "API Key",
     "model": "Modèle",
     "maxTokens": "Tokens de sortie maximum",
+    "aiFontSize": "Taille du texte",
+    "aiFontSizeDesc": "Faites glisser le curseur pour redimensionner le texte des conversations IA",
+    "aiChat": "Chat IA",
+    "aiChatStyle": "Style du panneau",
+    "aiChatStyleDesc": "Flotter au-dessus de la page ou s'ancrer à droite",
+    "aiChatStyleFloat": "Flottant",
+    "aiChatStyleDock": "Fixe",
     "testConnection": "Tester la connexion",
     "done": "Terminé",
     "footer": "Mythpen · Données locales · Sûr et efficace",
@@ -781,7 +788,6 @@
   },
   "update": {
     "title": "Version {version} disponible",
-    "availableDesc": "L’application redémarrera après l’installation de la mise à jour.",
     "download": "Mettre à jour",
     "later": "Plus tard",
     "downloading": "Téléchargement de la mise à jour… {percent} %",
@@ -791,6 +797,7 @@
     "installFailed": "Échec de la mise à jour : {message}",
     "retry": "Réessayer",
     "unsupported": "La mise à jour automatique n’est disponible que dans l’application de bureau",
-    "manual": "Mise à jour manuelle"
+    "manual": "Mise à jour manuelle",
+    "releaseNotes": "Voir les détails"
   }
 }

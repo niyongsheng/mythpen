@@ -24,6 +24,8 @@ const DEFAULT_SETTINGS: AppSettings = {
   theme: 'dark',
   editorFontSize: 17,
   editorFontFamily: "'Noto Serif SC', 'Source Han Serif SC', 'STSong', Georgia, serif",
+  aiFontSize: 13,
+  aiChatStyle: 'float',
   autoSaveInterval: 30,
   soundEffect: 'chime',
   backupEnabled: true,
@@ -92,6 +94,8 @@ export const useSettingsStore = create<SettingsState>((set, get) => ({
       merged.theme = get().settings.theme
       merged.editorFontSize = get().settings.editorFontSize
       merged.editorFontFamily = get().settings.editorFontFamily
+      merged.aiFontSize = get().settings.aiFontSize
+      merged.aiChatStyle = get().settings.aiChatStyle
       merged.accentColor = get().settings.accentColor
       // Sound is a per-device preference; never overwrite it with server defaults.
       merged.soundEffect = get().settings.soundEffect
@@ -138,6 +142,8 @@ export const useSettingsStore = create<SettingsState>((set, get) => ({
         theme: 'theme',
         editorFontSize: 'editor_font_size',
         editorFontFamily: 'editor_font_family',
+        aiFontSize: 'ai_font_size',
+        aiChatStyle: 'ai_chat_style',
         autoSaveInterval: 'auto_save_interval',
         backupEnabled: 'backup_enabled',
         accentColor: 'accent_color',

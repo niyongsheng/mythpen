@@ -263,6 +263,13 @@
     "apiKey": "API Key",
     "model": "모델",
     "maxTokens": "최대 출력 Token",
+    "aiFontSize": "글자 크기",
+    "aiFontSizeDesc": "슬라이더로 AI 대화 내용의 글자 크기를 조절합니다",
+    "aiChat": "AI 채팅",
+    "aiChatStyle": "패널 표시",
+    "aiChatStyleDesc": "페이지 위에 띄우거나 오른쪽에 고정합니다",
+    "aiChatStyleFloat": "떠 있기",
+    "aiChatStyleDock": "고정",
     "testConnection": "연결 테스트",
     "done": "완료",
     "footer": "Mythpen · 로컬 데이터 · 안전하고 효율적",
@@ -781,7 +788,6 @@
   },
   "update": {
     "title": "새 버전 v{version} 발견",
-    "availableDesc": "설치가 완료되면 앱을 다시 시작해야 합니다.",
     "download": "지금 업데이트",
     "later": "나중에",
     "downloading": "업데이트 다운로드 중… {percent}%",
@@ -791,6 +797,7 @@
     "installFailed": "업데이트 실패: {message}",
     "retry": "재시도",
     "unsupported": "자동 업데이트는 데스크톱 앱에서만 지원됩니다",
-    "manual": "수동 업데이트"
+    "manual": "수동 업데이트",
+    "releaseNotes": "자세히 보기"
   }
 }
