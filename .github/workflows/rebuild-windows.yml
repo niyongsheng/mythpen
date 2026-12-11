@@ -26,7 +26,7 @@ permissions:
 
 env:
   # Match the analytics tier baked into the original release.
-  VITE_ANALYTICS_LEVEL: basic
+  VITE_ANALYTICS_LEVEL: minimal
   TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
   TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
 

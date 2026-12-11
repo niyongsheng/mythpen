@@ -21,16 +21,16 @@
 
 ## 数据统计（Aptabase）
 
-免费额度 **2 万事件/月（所有安装共享）**，统计范围由构建期档位控制，默认 `basic`：
+免费额度 **2 万事件/月（所有安装共享）**，统计范围由构建期档位控制，默认 `minimal`：
 
 ```bash
-VITE_ANALYTICS_LEVEL=basic pnpm tauri build   # minimal | basic | standard | full
+VITE_ANALYTICS_LEVEL=minimal pnpm tauri build   # minimal | basic | standard | full
 ```
 
 | 档位 | 事件范围 |
 |---|---|
-| `minimal`（极简） | 仅原生 app_started / app_exited |
-| `basic`（基础，默认） | 项目打开/创建/导入、AI 运行完成、里程碑、更新安装结果 |
+| `minimal`（极简，默认） | 仅原生 app_started / app_exited |
+| `basic`（基础） | 项目打开/创建/导入、AI 运行完成、里程碑、更新安装结果 |
 | `standard`（标准） | + 章节保存/状态、实体创建、导入导出、AI 细分事件、页面浏览（每屏每会话一次） |
 | `full`（完整） | + 每次页面切换、前后台切换、更新提示关闭 |
 

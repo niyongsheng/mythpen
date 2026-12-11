@@ -13,8 +13,8 @@ type Props = Record<string, string | number>
 //
 //   VITE_ANALYTICS_LEVEL=minimal|basic|standard|full pnpm tauri build
 //
-//   minimal   native app_started/app_exited only (one pair per launch)
-//   basic     activation and core-usage signals (default)
+//   minimal   native app_started/app_exited only (one pair per launch; default)
+//   basic     activation and core-usage signals
 //   standard  product usage detail without the high-frequency noise
 //   full      everything, including every screen view and focus change
 //
@@ -80,8 +80,8 @@ const DAILY_CAP: Record<AnalyticsLevel, number | null> = {
 
 function parseLevel(value: string | undefined): AnalyticsLevel {
   const level = (value ?? '').trim().toLowerCase()
-  // Includes 'basic' and invalid values.
-  return level === 'minimal' || level === 'standard' || level === 'full' ? level : 'basic'
+  // Missing or invalid values fall back to the cheapest tier.
+  return level === 'minimal' || level === 'standard' || level === 'full' ? level : 'minimal'
 }
 
 export const ANALYTICS_LEVEL: AnalyticsLevel = parseLevel(import.meta.env.VITE_ANALYTICS_LEVEL)
