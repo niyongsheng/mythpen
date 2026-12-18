@@ -6,6 +6,7 @@
  */
 import type {
   Chapter,
+  ChapterVersion,
   Character,
   CharacterRelation,
   Clue,
@@ -121,6 +122,7 @@ export function toMemory(row: any): Memory {
 }
 
 export function toRelation(row: any): CharacterRelation {
+  const direction = row.direction === 'a_to_b' || row.direction === 'b_to_a' ? row.direction : 'both'
   return {
     id: row.id,
     characterAId: row.character_a_id,
@@ -130,8 +132,25 @@ export function toRelation(row: any): CharacterRelation {
     intensity: row.intensity ?? 3,
     startedAt: row.started_at ?? '',
     endedAt: row.ended_at ?? '',
+    direction,
+    startChapter: row.start_chapter ?? null,
+    endChapter: row.end_chapter ?? null,
     layoutX: row.layout_x ?? undefined,
     layoutY: row.layout_y ?? undefined,
+  }
+}
+
+export function toChapterVersion(row: any): ChapterVersion {
+  return {
+    id: row.id,
+    chapterId: row.chapter_id,
+    chapterNum: row.chapter_num,
+    title: row.title ?? '',
+    wordCount: row.word_count ?? 0,
+    source: row.source ?? 'manual',
+    label: row.label ?? '',
+    createdAt: row.created_at ?? '',
+    content: row.content !== undefined ? (row.content ?? '') : undefined,
   }
 }
 
