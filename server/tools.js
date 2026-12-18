@@ -345,6 +345,9 @@ const TOOLS = [
           relation_type: { type: 'string', description: '关系类型，如：朋友、敌人、恋人、师徒、亲人等' },
           description: { type: 'string', description: '关系描述' },
           intensity: { type: 'number', description: '关系强度 1-5，3为默认' },
+          direction: { type: 'string', enum: ['both', 'a_to_b', 'b_to_a'], description: '关系方向：both=双向，a_to_b=角色A→角色B，b_to_a=角色B→角色A（可选，默认 both）' },
+          start_chapter: { type: 'number', description: '关系开始的章节号（可选）' },
+          end_chapter: { type: 'number', description: '关系结束的章节号（可选）' },
         },
         required: ['character_a', 'character_b', 'relation_type'],
       },
@@ -557,6 +560,9 @@ const TOOLS = [
           relation_type: { type: 'string', description: '关系类型，如：朋友、敌人、恋人等（可选）' },
           description: { type: 'string', description: '关系描述（可选）' },
           intensity: { type: 'number', description: '关系强度 1-5（可选）' },
+          direction: { type: 'string', enum: ['both', 'a_to_b', 'b_to_a'], description: '关系方向（可选）' },
+          start_chapter: { type: 'number', description: '关系开始的章节号，传 0 清除（可选）' },
+          end_chapter: { type: 'number', description: '关系结束的章节号，传 0 清除（可选）' },
         },
         required: ['id'],
       },
@@ -933,13 +939,15 @@ const HANDLERS = {
       }
       const updates = [];
       const params = [];
+      let contentChanged = false;
       if (typeof fields.content === 'string') {
         // AI often repeats the chapter heading at the top of the body; the UI
         // renders the title separately, so store the content without it.
-        const row = pdb.prepare('SELECT title FROM chapters WHERE num = ?').get(chapter_num);
+        const row = pdb.prepare('SELECT title, content FROM chapters WHERE num = ?').get(chapter_num);
         fields.content = stripLeadingChapterHeading(fields.content, {
           title: typeof fields.title === 'string' ? fields.title : row && row.title,
         });
+        contentChanged = Boolean(row) && (row.content || '') !== fields.content;
       }
       for (const key of allowed) {
         if (fields[key] !== undefined) {
@@ -955,6 +963,10 @@ const HANDLERS = {
       }
       updates.push("updated_at = datetime('now')");
       params.push(chapter_num);
+      if (contentChanged) {
+        // Auto-backup before the AI overwrites chapter text.
+        db.snapshotChapterVersion(projectName, chapter_num, 'ai-edit', '', { skipUnchanged: true });
+      }
       const info = pdb.prepare(`UPDATE chapters SET ${updates.join(', ')} WHERE num = ?`).run(...params);
       if (info.changes === 0) {
         return { error: `章节 ${chapter_num} 不存在，可能已被用户删除` };
@@ -1265,9 +1277,16 @@ const HANDLERS = {
       if (!a) return { error: `角色 "${args.character_a}" 不存在，请先创建` };
       if (!b) return { error: `角色 "${args.character_b}" 不存在，请先创建` };
       const id = randomUUID();
-      pdb.prepare(`INSERT INTO character_relations (id, character_a_id, character_b_id, relation_type, description, intensity)
-        VALUES (?, ?, ?, ?, ?, ?)`)
-        .run(id, a.id, b.id, args.relation_type, args.description || '', args.intensity || 3);
+      const direction = ['both', 'a_to_b', 'b_to_a'].includes(args.direction) ? args.direction : 'both';
+      const startChapter = Number.isFinite(Number(args.start_chapter)) && Number(args.start_chapter) > 0 ? Math.floor(Number(args.start_chapter)) : null;
+      const endChapter = Number.isFinite(Number(args.end_chapter)) && Number(args.end_chapter) > 0 ? Math.floor(Number(args.end_chapter)) : null;
+      if (startChapter !== null && endChapter !== null && startChapter > endChapter) {
+        return { error: '起始章节不能大于结束章节' };
+      }
+      pdb.prepare(`INSERT INTO character_relations
+        (id, character_a_id, character_b_id, relation_type, description, intensity, direction, start_chapter, end_chapter)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+        .run(id, a.id, b.id, args.relation_type, args.description || '', args.intensity || 3, direction, startChapter, endChapter);
       return { created: true, id, relation: `${args.character_a} → ${args.character_b}: ${args.relation_type}` };
     },
   },
@@ -1569,7 +1588,15 @@ const HANDLERS = {
     category: '设定构建',
     run(ctx) {
       const { pdb, args, db, projectName, updateById, deleteById } = ctx;
-      return updateById(args.id, 'character_relations', args, ['relation_type', 'description', 'intensity'], false);
+      const fields = { ...args };
+      if (fields.direction !== undefined) fields.direction = ['both', 'a_to_b', 'b_to_a'].includes(fields.direction) ? fields.direction : 'both';
+      for (const key of ['start_chapter', 'end_chapter']) {
+        if (fields[key] !== undefined) {
+          const n = Number(fields[key]);
+          fields[key] = Number.isFinite(n) && n > 0 ? Math.floor(n) : null;
+        }
+      }
+      return updateById(args.id, 'character_relations', fields, ['relation_type', 'description', 'intensity', 'direction', 'start_chapter', 'end_chapter'], false);
     },
   },
   delete_relation: {
@@ -2043,12 +2070,24 @@ function projectFeatureFlags(projectName) {
  * @param {'writing'|'collab'} mode
  * @param {Array<{role: string, content?: string}>} messages
  */
+/** Plain text of a message whose content may be multimodal (text + images). */
+function messageText(content) {
+  if (typeof content === 'string') return content;
+  if (Array.isArray(content)) {
+    return content
+      .filter((part) => part?.type === 'text')
+      .map((part) => String(part.text || ''))
+      .join('\n');
+  }
+  return String(content || '');
+}
+
 function getToolsForRequest(projectName, mode, messages = []) {
   const flags = projectFeatureFlags(projectName);
   const recentUserText = messages
     .filter((message) => message.role === 'user')
     .slice(-3)
-    .map((message) => String(message.content || ''))
+    .map((message) => messageText(message.content))
     .join('\n');
   // Notes can also be written right after the assistant offers to remember
   // something and the author just replies "好". Keep the destructive-tool
@@ -2056,7 +2095,7 @@ function getToolsForRequest(projectName, mode, messages = []) {
   const recentAssistantText = messages
     .filter((message) => message.role === 'assistant')
     .slice(-3)
-    .map((message) => String(message.content || ''))
+    .map((message) => messageText(message.content))
     .join('\n');
   const deleteIntent = DELETE_INTENT_RE.test(recentUserText);
   const volumeIntent = VOLUME_INTENT_RE.test(recentUserText);

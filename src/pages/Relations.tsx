@@ -1,138 +1,57 @@
 import { HeartHandshake, Link2, Loader, Plus, RefreshCcw, Sparkles, Users } from 'lucide-react'
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { RelationCanvas, type RelationCanvasHandle } from '@/components/RelationCanvas'
 import { SimpleCreateDialog } from '@/components/SimpleCreateDialog'
 import { useDataRefresh } from '@/hooks/useDataRefresh'
 import { useT } from '@/hooks/useT'
 import { track } from '@/lib/analytics'
-import { aiApi, extractAIJsonArray, getAIResponseText, relationsApi } from '@/lib/api'
+import { aiApi, chaptersApi, extractAIJsonArray, getAIResponseText, relationsApi } from '@/lib/api'
 import { projectProps } from '@/lib/projectIdentity'
 import { useCharacters, useProjectName, useRelations } from '@/lib/useProjectData'
 import type { CharacterRelation } from '@/types'
-
-interface PositionedNode {
-  id: string
-  name: string
-  radius: number
-  color: string
-  labelColor: string
-  fontSize: number
-  x: number
-  y: number
-  chapterCount: number
-}
-
-interface PositionedLink {
-  id: string
-  source: string
-  target: string
-  type: string
-  intensity: number
-  color: string
-  dashed: boolean
-  label: string
-}
 
 const INTENSITY_RANGE = { type: 'range', min: 1, max: 5, step: 1 } as const
 
 const ROLE_ORDER: Record<string, number> = { major: 0, minor: 1, extra: 2 }
 
-const ROLE_COLORS: Record<string, string> = {
-  major: 'var(--accent-gold)',
-  minor: 'var(--accent-mist)',
-  extra: 'var(--canvas-mid)',
-}
-const ROLE_LABEL_COLORS: Record<string, string> = {
-  major: 'var(--canvas)',
-  minor: 'var(--ink)',
-  extra: 'var(--ink-secondary)',
-}
-
-const EDGE_COLORS = {
-  pos: 'var(--accent-gold)',
-  neg: 'var(--accent-ember)',
-  neutral: 'var(--ink-mute)',
-}
-
-function getEdgeColor(type: string): string {
-  const pos = ['恋人', '情侣', '夫妻', '好友', '师徒', '兄妹', '亲人', '盟友', '朋友', '爱人', '兄弟', '姐妹']
-  const neg = ['宿敌', '仇人', '敌人', '对手', '死对头', '竞争者']
-  if (pos.some((t) => type.includes(t))) return EDGE_COLORS.pos
-  if (neg.some((t) => type.includes(t))) return EDGE_COLORS.neg
-  return EDGE_COLORS.neutral
-}
-
-// ─── Helpers ───
-function hash(s: number, i: number) {
-  return ((s * 9301 + i * 49297) % 233280) / 233280
-}
-
-function computeCircleLayout(
-  characters: any[],
-  relations: any[],
-  seed = 0,
-): { nodes: PositionedNode[]; links: PositionedLink[] } {
-  const cx = 400,
-    cy = 250,
-    rx = 260,
-    ry = 170
-  const count = characters.length
-  const maxCh = Math.max(...characters.map((ch) => ch.chapterCount || 0), 1)
-
-  const nodes: PositionedNode[] = characters.map((c, i) => {
-    const angle = (i / count) * 2 * Math.PI - Math.PI / 2 + hash(seed, i) * 0.15
-    const r = 24 + ((c.chapterCount || 0) / maxCh) * 20
-    const role = c.role || 'extra'
-    return {
-      id: c.id,
-      name: c.name,
-      radius: Math.max(22, Math.min(r, 44)),
-      color: ROLE_COLORS[role] || ROLE_COLORS.extra,
-      labelColor: ROLE_LABEL_COLORS[role] || ROLE_LABEL_COLORS.extra,
-      fontSize: r > 32 ? 13 : 11,
-      x: cx + rx * Math.cos(angle),
-      y: cy + ry * Math.sin(angle),
-      chapterCount: c.chapterCount || 0,
-    }
-  })
-
-  const nodeMap = new Map(characters.map((c) => [c.id, c.name]))
-
-  const links: PositionedLink[] = relations
-    .filter((r) => nodeMap.has(r.characterAId) && nodeMap.has(r.characterBId))
-    .map((r) => ({
-      id: r.id,
-      source: r.characterAId,
-      target: r.characterBId,
-      type: r.relationType,
-      intensity: r.intensity || 3,
-      color: getEdgeColor(r.relationType),
-      dashed: !!r.endedAt,
-      label: r.relationType,
-    }))
-
-  return { nodes, links }
-}
-
 export function Relations() {
   const { data: characters, loading: charsLoading } = useCharacters()
   const { data: relations, loading: relsLoading, reload: reloadRels } = useRelations()
-  useDataRefresh('relation', reloadRels)
   const { t } = useT()
   const project = useProjectName()
+  const [chapterNums, setChapterNums] = useState<number[]>([])
+  const loadChapterNums = useCallback(() => {
+    if (!project) {
+      setChapterNums([])
+      return
+    }
+    chaptersApi
+      .list(project, true)
+      .then((list) => setChapterNums(list.map((c) => c.num).sort((a, b) => a - b)))
+      .catch(() => {})
+  }, [project])
+  useEffect(() => {
+    setChapterNums([])
+    loadChapterNums()
+  }, [loadChapterNums])
+  useDataRefresh(['relation', 'chapter'], () => {
+    reloadRels()
+    loadChapterNums()
+  })
   const [layoutSeed, setLayoutSeed] = useState(0)
   const [relayouting, setRelayouting] = useState(false)
   const [organizing, setOrganizing] = useState(false)
   const [orgMsg, setOrgMsg] = useState('')
   const [creatingRelation, setCreatingRelation] = useState(false)
+  const [createPrefillCharId, setCreatePrefillCharId] = useState<string | null>(null)
   const [editingRelation, setEditingRelation] = useState<CharacterRelation | null>(null)
+  const [panelOpen, setPanelOpen] = useState(true)
+  const canvasRef = useRef<RelationCanvasHandle | null>(null)
 
   const loading = charsLoading || relsLoading
   const chars = characters || []
   const rels = relations || []
 
-  const { nodes, links } = useMemo(() => computeCircleLayout(chars, rels, layoutSeed), [chars, rels, layoutSeed])
-  const nodeById = useMemo(() => new Map(nodes.map((n) => [n.id, n])), [nodes])
-  const relationById = useMemo(() => new Map(rels.map((r) => [r.id, r])), [rels])
   const characterOptions = useMemo(
     () =>
       [...chars]
@@ -248,6 +167,38 @@ export function Relations() {
     setOrganizing(false)
   }
 
+  const directionOptions = [
+    { value: 'both', label: t('relations.directionBoth') },
+    { value: 'a_to_b', label: t('relations.directionAToB') },
+    { value: 'b_to_a', label: t('relations.directionBToA') },
+  ]
+
+  const parseChapterValue = (raw?: string): number | null => {
+    const trimmed = (raw || '').trim()
+    if (!trimmed) return null
+    const n = parseInt(trimmed, 10)
+    if (!Number.isFinite(n) || n < 1 || String(n) !== trimmed.replace(/^0+(?=\d)/, '')) {
+      throw new Error(t('relations.chapterNumberError'))
+    }
+    return n
+  }
+
+  const parseRelationTime = (vals: Record<string, string>) => {
+    const startChapter = parseChapterValue(vals.start_chapter)
+    const endChapter = parseChapterValue(vals.end_chapter)
+    if (startChapter !== null && endChapter !== null && startChapter > endChapter) {
+      throw new Error(t('relations.chapterRangeError'))
+    }
+    return {
+      direction: vals.direction === 'a_to_b' || vals.direction === 'b_to_a' ? vals.direction : 'both',
+      start_chapter: startChapter,
+      end_chapter: endChapter,
+    }
+  }
+
+  const relationArrow = (direction: string | undefined) =>
+    direction === 'a_to_b' ? '→' : direction === 'b_to_a' ? '←' : '↔'
+
   if (loading) {
     return <div className="flex-1 flex items-center justify-center text-[var(--ink-mute)]">{t('common.loading')}</div>
   }
@@ -271,7 +222,9 @@ export function Relations() {
   const relationName = (id: string) => chars.find((c) => c.id === id)?.name || id
   const sortedByChapter = [...chars].sort((a, b) => (b.chapterCount || 0) - (a.chapterCount || 0))
   const relTypeCount = new Map<string, number>()
-  rels.forEach((r: any) => relTypeCount.set(r.relationType, (relTypeCount.get(r.relationType) || 0) + 1))
+  rels.forEach((r: any) => {
+    relTypeCount.set(r.relationType, (relTypeCount.get(r.relationType) || 0) + 1)
+  })
   const sortedRelTypes = [...relTypeCount.entries()].sort((a, b) => b[1] - a[1])
 
   return (
@@ -285,7 +238,10 @@ export function Relations() {
             type="button"
             className="btn-primary flex items-center gap-1.5"
             style={{ height: 30, padding: '0 14px' }}
-            onClick={() => setCreatingRelation(true)}
+            onClick={() => {
+              setCreatePrefillCharId(null)
+              setCreatingRelation(true)
+            }}
           >
             <Plus className="w-3.5 h-3.5" /> {t('pages.newRelation')}
           </button>
@@ -326,6 +282,12 @@ export function Relations() {
               placeholder: t('relations.relationTypePlaceholder'),
             },
             {
+              key: 'direction',
+              label: t('relations.directionField'),
+              type: 'select',
+              options: directionOptions,
+            },
+            {
               key: 'description',
               label: t('relations.descriptionField'),
               type: 'textarea',
@@ -335,8 +297,24 @@ export function Relations() {
               label: t('relations.intensityField'),
               ...INTENSITY_RANGE,
             },
+            {
+              key: 'start_chapter',
+              label: t('relations.startChapterField'),
+              type: 'number',
+              placeholder: t('relations.chapterPlaceholder'),
+            },
+            {
+              key: 'end_chapter',
+              label: t('relations.endChapterField'),
+              type: 'number',
+              placeholder: t('relations.chapterPlaceholder'),
+            },
           ]}
-          initialValues={{ intensity: '3' }}
+          initialValues={{
+            intensity: '3',
+            direction: 'both',
+            ...(createPrefillCharId ? { character_a_id: createPrefillCharId } : {}),
+          }}
           onSubmit={async (vals) => {
             if (vals.character_a_id === vals.character_b_id) {
               throw new Error(t('relations.sameCharacterError'))
@@ -347,23 +325,33 @@ export function Relations() {
               relation_type: vals.relation_type.trim(),
               description: vals.description || '',
               intensity: parseInt(vals.intensity, 10) || 3,
+              ...parseRelationTime(vals),
             })
             track('entity_created', { entity_type: 'relation', source: 'manual', ...projectProps(project) })
             await reloadRels()
           }}
-          onClose={() => setCreatingRelation(false)}
+          onClose={() => {
+            setCreatingRelation(false)
+            setCreatePrefillCharId(null)
+          }}
         />
       )}
 
       {editingRelation && (
         <SimpleCreateDialog
-          title={`${t('common.edit')}「${relationName(editingRelation.characterAId)} ↔ ${relationName(editingRelation.characterBId)}」`}
+          title={`${t('common.edit')}「${relationName(editingRelation.characterAId)} ${relationArrow(editingRelation.direction)} ${relationName(editingRelation.characterBId)}」`}
           fields={[
             {
               key: 'relation_type',
               label: t('relations.relationType'),
               required: true,
               placeholder: t('relations.relationType'),
+            },
+            {
+              key: 'direction',
+              label: t('relations.directionField'),
+              type: 'select',
+              options: directionOptions,
             },
             {
               key: 'description',
@@ -375,11 +363,26 @@ export function Relations() {
               label: t('relations.intensityField'),
               ...INTENSITY_RANGE,
             },
+            {
+              key: 'start_chapter',
+              label: t('relations.startChapterField'),
+              type: 'number',
+              placeholder: t('relations.chapterPlaceholder'),
+            },
+            {
+              key: 'end_chapter',
+              label: t('relations.endChapterField'),
+              type: 'number',
+              placeholder: t('relations.chapterPlaceholder'),
+            },
           ]}
           initialValues={{
             relation_type: editingRelation.relationType || '',
+            direction: editingRelation.direction || 'both',
             description: editingRelation.description || '',
             intensity: String(editingRelation.intensity || 3),
+            start_chapter: editingRelation.startChapter != null ? String(editingRelation.startChapter) : '',
+            end_chapter: editingRelation.endChapter != null ? String(editingRelation.endChapter) : '',
           }}
           submitLabel={t('common.save')}
           onDelete={async () => {
@@ -392,6 +395,7 @@ export function Relations() {
               relation_type: vals.relation_type,
               description: vals.description,
               intensity: parseInt(vals.intensity, 10) || 3,
+              ...parseRelationTime(vals),
             })
             await reloadRels()
           }}
@@ -400,234 +404,113 @@ export function Relations() {
       )}
 
       <div className="flex flex-1 min-h-0">
-        {/* Graph */}
-        <div className="flex-1 flex items-center justify-center relative overflow-hidden bg-[var(--canvas)]">
-          <svg
-            width="100%"
-            height="100%"
-            viewBox="0 0 800 500"
-            preserveAspectRatio="xMidYMid meet"
-            style={{ maxHeight: '100%' }}
-          >
-            <defs>
-              {links.map((link, i) => {
-                const from = nodeById.get(link.source)
-                const to = nodeById.get(link.target)
-                if (!from || !to) return null
-                return (
-                  <marker
-                    key={`arrow-${i}`}
-                    id={`arrow-${i}`}
-                    viewBox="0 0 8 8"
-                    refX="8"
-                    refY="4"
-                    markerWidth="6"
-                    markerHeight="6"
-                    orient="auto"
-                  >
-                    <path d="M0,0 L8,4 L0,8 Z" fill={link.color} />
-                  </marker>
-                )
-              })}
-            </defs>
-
-            {/* Edges */}
-            {links.map((link, i) => {
-              const from = nodeById.get(link.source)
-              const to = nodeById.get(link.target)
-              if (!from || !to) return null
-              const mx = (from.x + to.x) / 2
-              const my = (from.y + to.y) / 2 - 14
-              const labelW = link.label.length * 7 + 12
-              const relation = relationById.get(link.id)
-              const openRelation = relation ? () => setEditingRelation(relation) : undefined
-              return (
-                <g
-                  key={link.id}
-                  onClick={openRelation}
-                  onKeyDown={(e) => {
-                    if (relation && (e.key === 'Enter' || e.key === ' ')) {
-                      e.preventDefault()
-                      setEditingRelation(relation)
-                    }
-                  }}
-                  tabIndex={relation ? 0 : undefined}
-                  role="button"
-                  aria-label={`${from.name} ↔ ${to.name}: ${link.label}`}
-                  style={relation ? { cursor: 'pointer' } : undefined}
-                >
-                  {relation && <title>{t('relations.editHint', { a: from.name, b: to.name })}</title>}
-                  {/* Wider invisible hit area for easier clicking */}
-                  <line
-                    x1={from.x}
-                    y1={from.y}
-                    x2={to.x}
-                    y2={to.y}
-                    stroke="transparent"
-                    strokeWidth="14"
-                    pointerEvents="stroke"
-                  />
-                  <line
-                    x1={from.x}
-                    y1={from.y}
-                    x2={to.x}
-                    y2={to.y}
-                    stroke={link.color}
-                    strokeWidth={1 + link.intensity * 0.6}
-                    strokeLinecap="round"
-                    strokeDasharray={link.dashed ? '6,4' : undefined}
-                    markerEnd={`url(#arrow-${i})`}
-                    opacity="0.7"
-                  />
-                  {/* Label background */}
-                  <rect
-                    x={mx - labelW / 2}
-                    y={my - 8}
-                    width={labelW}
-                    height={16}
-                    rx="4"
-                    fill="var(--canvas-card)"
-                    stroke="var(--hairline)"
-                    strokeWidth="0.5"
-                  />
-                  <text
-                    x={mx}
-                    y={my + 3}
-                    fill="var(--ink-mute)"
-                    fontSize="10"
-                    fontFamily="Inter,sans-serif"
-                    textAnchor="middle"
-                  >
-                    {link.label}
-                  </text>
-                </g>
-              )
-            })}
-
-            {/* Nodes */}
-            {nodes.map((node) => (
-              <g key={node.id}>
-                {/* Glow for major characters */}
-                {node.color === ROLE_COLORS.major && (
-                  <circle
-                    cx={node.x}
-                    cy={node.y}
-                    r={node.radius + 4}
-                    fill="none"
-                    stroke={node.color}
-                    strokeWidth="1"
-                    opacity="0.3"
-                  />
-                )}
-                <circle
-                  cx={node.x}
-                  cy={node.y}
-                  r={node.radius}
-                  fill={node.color}
-                  stroke={node.color === ROLE_COLORS.major ? 'var(--accent-gold)' : 'var(--hairline-light)'}
-                  strokeWidth={node.color === ROLE_COLORS.major ? 2.5 : 1.5}
-                />
-                <text
-                  x={node.x}
-                  y={node.y + 3}
-                  fill={node.labelColor}
-                  fontSize={node.fontSize}
-                  fontFamily="Noto Serif SC,serif"
-                  textAnchor="middle"
-                  dominantBaseline="middle"
-                  style={{ userSelect: 'none' }}
-                >
-                  {node.name}
-                </text>
-              </g>
-            ))}
-
-            {rels.length === 0 && chars.length > 0 && (
-              <text
-                x="400"
-                y="470"
-                fill="var(--ink-mute)"
-                fontSize="13"
-                fontFamily="Inter,sans-serif"
-                textAnchor="middle"
-              >
-                {t('relations.noRelations')}
-              </text>
-            )}
-          </svg>
-
-          {/* Legend */}
-          <div className="absolute bottom-3 right-3 bg-[var(--canvas-card)] border border-[var(--hairline)] rounded-lg p-2.5 text-[11px] shadow-sm">
-            <div className="flex items-center gap-1.5 py-0.5">
-              <span className="w-2 h-2 rounded-full shrink-0" style={{ background: ROLE_COLORS.major }} />
-              {t('pages.roleMajor')}
-            </div>
-            <div className="flex items-center gap-1.5 py-0.5">
-              <span className="w-2 h-2 rounded-full shrink-0" style={{ background: ROLE_COLORS.minor }} />
-              {t('pages.roleMinor')}
-            </div>
-            <div className="flex items-center gap-1.5 py-0.5">
-              <span className="w-3 h-[2px] shrink-0" style={{ background: EDGE_COLORS.pos }} />
-              {t('pages.legendRelationPos')}
-            </div>
-            <div className="flex items-center gap-1.5 py-0.5">
-              <span className="w-3 h-[2px] shrink-0" style={{ background: EDGE_COLORS.neg }} />
-              {t('pages.legendRelationNeg')}
-            </div>
-            <div className="flex items-center gap-1.5 py-0.5">
-              <span className="w-3 h-[2px] shrink-0" style={{ background: EDGE_COLORS.neutral }} />
-              {t('pages.legendRelationNeutral')}
-            </div>
-            <div className="text-[10px] text-[var(--ink-mute)] mt-1 pt-1 border-t border-[var(--hairline)]">
-              {t('pages.legendWeight')}
-            </div>
-          </div>
-        </div>
+        <RelationCanvas
+          ref={canvasRef}
+          chars={chars}
+          relations={rels}
+          project={project}
+          layoutSeed={layoutSeed}
+          chapterNums={chapterNums}
+          onEditRelation={setEditingRelation}
+          onCreateRelation={(charId) => {
+            setCreatePrefillCharId(charId)
+            setCreatingRelation(true)
+          }}
+          panelOpen={panelOpen}
+          onTogglePanel={() => setPanelOpen((open) => !open)}
+        />
 
         {/* Right panel */}
-        <div className="w-[220px] shrink-0 border-l border-[var(--hairline)] p-3 overflow-y-auto custom-scrollbar flex flex-col gap-3">
-          {/* AI Organize */}
-          <div className="bg-[var(--canvas-card)] border border-[var(--hairline)] rounded-lg p-3">
-            <button
-              type="button"
-              className="w-full h-[32px] rounded-lg bg-[var(--accent-gold)] text-[var(--canvas)] text-[12px] font-medium cursor-pointer border-none flex items-center justify-center gap-1.5 disabled:opacity-50 disabled:cursor-not-allowed"
-              onClick={handleOrganize}
-              disabled={organizing}
-            >
-              {organizing ? (
-                <>
-                  <Loader className="w-3.5 h-3.5 animate-spin" /> {t('relations.analyzing')}
-                </>
-              ) : (
-                <>
-                  <Sparkles className="w-3.5 h-3.5" /> {t('relations.aiOrganize')}
-                </>
-              )}
-            </button>
-            {orgMsg && <div className="text-[11px] text-[var(--ink-tertiary)] mt-2 text-center">{orgMsg}</div>}
-          </div>
-
-          {/* Relation list — click to edit or delete */}
-          <div className="bg-[var(--canvas-card)] border border-[var(--hairline)] rounded-lg p-3">
-            <div className="text-[11px] font-medium text-[var(--ink-secondary)] tracking-[0.04em] uppercase mb-2 flex items-center gap-1.5">
-              <Link2 className="w-3 h-3" /> {t('relations.relationList')}
+        {panelOpen && (
+          <div className="w-[220px] shrink-0 border-l border-[var(--hairline)] p-3 overflow-y-auto custom-scrollbar flex flex-col gap-3">
+            {/* AI Organize */}
+            <div className="bg-[var(--canvas-card)] border border-[var(--hairline)] rounded-lg p-3">
+              <button
+                type="button"
+                className="w-full h-[32px] rounded-lg bg-[var(--accent-gold)] text-[var(--canvas)] text-[12px] font-medium cursor-pointer border-none flex items-center justify-center gap-1.5 disabled:opacity-50 disabled:cursor-not-allowed"
+                onClick={handleOrganize}
+                disabled={organizing}
+              >
+                {organizing ? (
+                  <>
+                    <Loader className="w-3.5 h-3.5 animate-spin" /> {t('relations.analyzing')}
+                  </>
+                ) : (
+                  <>
+                    <Sparkles className="w-3.5 h-3.5" /> {t('relations.aiOrganize')}
+                  </>
+                )}
+              </button>
+              {orgMsg && <div className="text-[11px] text-[var(--ink-tertiary)] mt-2 text-center">{orgMsg}</div>}
             </div>
-            <div className="max-h-[220px] overflow-y-auto custom-scrollbar">
-              {rels.map((r: any) => (
+
+            {/* Relation list — click to edit or delete */}
+            <div className="bg-[var(--canvas-card)] border border-[var(--hairline)] rounded-lg p-3">
+              <div className="text-[11px] font-medium text-[var(--ink-secondary)] tracking-[0.04em] uppercase mb-2 flex items-center gap-1.5">
+                <Link2 className="w-3 h-3" /> {t('relations.relationList')}
+              </div>
+              <div className="max-h-[220px] overflow-y-auto custom-scrollbar">
+                {rels.map((r: any) => (
+                  <button
+                    type="button"
+                    key={r.id}
+                    className="w-full text-left px-1 py-1.5 rounded cursor-pointer border-none bg-transparent hover:bg-[var(--canvas-mid)]"
+                    onMouseEnter={() => canvasRef.current?.highlightRelation(r.id)}
+                    onMouseLeave={() => canvasRef.current?.highlightRelation(null)}
+                    onClick={() => setEditingRelation(r)}
+                  >
+                    <div className="text-[12px] text-[var(--ink-secondary)] truncate">
+                      {relationName(r.characterAId)} {relationArrow(r.direction)} {relationName(r.characterBId)}
+                    </div>
+                    <div className="text-[10px] text-[var(--ink-mute)] flex justify-between gap-2">
+                      <span className="truncate">{r.relationType}</span>
+                      <span className="font-mono shrink-0">{r.intensity}/5</span>
+                    </div>
+                  </button>
+                ))}
+                {rels.length === 0 && (
+                  <div className="text-[12px] text-[var(--ink-tertiary)] py-2 text-center">
+                    {t('relations.listEmpty')}
+                  </div>
+                )}
+              </div>
+            </div>
+
+            {/* Character stats — click to locate on canvas */}
+            <div className="bg-[var(--canvas-card)] border border-[var(--hairline)] rounded-lg p-3">
+              <div className="text-[11px] font-medium text-[var(--ink-secondary)] tracking-[0.04em] uppercase mb-2 flex items-center gap-1.5">
+                <Users className="w-3 h-3" /> {t('relations.appearsIn')}
+              </div>
+              {sortedByChapter.slice(0, 8).map((c: any) => (
                 <button
                   type="button"
-                  key={r.id}
-                  className="w-full text-left px-1 py-1.5 rounded cursor-pointer border-none bg-transparent hover:bg-[var(--canvas-mid)]"
-                  onClick={() => setEditingRelation(r)}
+                  key={c.id}
+                  className="w-full flex justify-between items-center py-[2px] px-1 -mx-1 rounded border-none bg-transparent cursor-pointer hover:bg-[var(--canvas-mid)] group"
+                  onClick={() => canvasRef.current?.focusCharacter(c.id)}
                 >
-                  <div className="text-[12px] text-[var(--ink-secondary)] truncate">
-                    {relationName(r.characterAId)} ↔ {relationName(r.characterBId)}
-                  </div>
-                  <div className="text-[10px] text-[var(--ink-mute)] flex justify-between gap-2">
-                    <span className="truncate">{r.relationType}</span>
-                    <span className="font-mono shrink-0">{r.intensity}/5</span>
-                  </div>
+                  <span className="text-[12px] text-[var(--ink-mute)] truncate max-w-[130px] group-hover:text-[var(--ink-secondary)]">
+                    {c.name}
+                  </span>
+                  <span className="font-mono text-[11px] text-[var(--ink-tertiary)]">
+                    {t('outline.chapterCount', { n: c.chapterCount || 0 })}
+                  </span>
                 </button>
+              ))}
+              {chars.length === 0 && (
+                <div className="text-[12px] text-[var(--ink-tertiary)] py-2 text-center">{t('common.noData')}</div>
+              )}
+            </div>
+
+            {/* Relation types */}
+            <div className="bg-[var(--canvas-card)] border border-[var(--hairline)] rounded-lg p-3">
+              <div className="text-[11px] font-medium text-[var(--ink-secondary)] tracking-[0.04em] uppercase mb-2 flex items-center gap-1.5">
+                <Link2 className="w-3 h-3" /> {t('relations.relationType')}
+              </div>
+              {sortedRelTypes.map(([type, count]) => (
+                <div key={type} className="flex justify-between items-center py-[2px] text-[12px]">
+                  <span className="text-[var(--ink-mute)] truncate max-w-[130px]">{type}</span>
+                  <span className="font-mono text-[11px] text-[var(--ink-tertiary)]">{count}</span>
+                </div>
               ))}
               {rels.length === 0 && (
                 <div className="text-[12px] text-[var(--ink-tertiary)] py-2 text-center">
@@ -636,41 +519,7 @@ export function Relations() {
               )}
             </div>
           </div>
-
-          {/* Character stats */}
-          <div className="bg-[var(--canvas-card)] border border-[var(--hairline)] rounded-lg p-3">
-            <div className="text-[11px] font-medium text-[var(--ink-secondary)] tracking-[0.04em] uppercase mb-2 flex items-center gap-1.5">
-              <Users className="w-3 h-3" /> {t('relations.appearsIn')}
-            </div>
-            {sortedByChapter.slice(0, 8).map((c: any, i) => (
-              <div key={i} className="flex justify-between items-center py-[2px] text-[12px]">
-                <span className="text-[var(--ink-mute)] truncate max-w-[130px]">{c.name}</span>
-                <span className="font-mono text-[11px] text-[var(--ink-tertiary)]">
-                  {t('outline.chapterCount', { n: c.chapterCount || 0 })}
-                </span>
-              </div>
-            ))}
-            {chars.length === 0 && (
-              <div className="text-[12px] text-[var(--ink-tertiary)] py-2 text-center">{t('common.noData')}</div>
-            )}
-          </div>
-
-          {/* Relation types */}
-          <div className="bg-[var(--canvas-card)] border border-[var(--hairline)] rounded-lg p-3">
-            <div className="text-[11px] font-medium text-[var(--ink-secondary)] tracking-[0.04em] uppercase mb-2 flex items-center gap-1.5">
-              <Link2 className="w-3 h-3" /> {t('relations.relationType')}
-            </div>
-            {sortedRelTypes.map(([type, count], i) => (
-              <div key={i} className="flex justify-between items-center py-[2px] text-[12px]">
-                <span className="text-[var(--ink-mute)] truncate max-w-[130px]">{type}</span>
-                <span className="font-mono text-[11px] text-[var(--ink-tertiary)]">{count}</span>
-              </div>
-            ))}
-            {rels.length === 0 && (
-              <div className="text-[12px] text-[var(--ink-tertiary)] py-2 text-center">{t('relations.listEmpty')}</div>
-            )}
-          </div>
-        </div>
+        )}
       </div>
     </>
   )
