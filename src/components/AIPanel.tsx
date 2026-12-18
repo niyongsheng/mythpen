@@ -1,4 +1,16 @@
-import { Gamepad2, Joystick, Lightbulb, MessageSquare, Plus, SendHorizonal, ShieldCheck, Square, X } from 'lucide-react'
+import {
+  FileText,
+  Gamepad2,
+  Joystick,
+  Lightbulb,
+  MessageSquare,
+  Paperclip,
+  Plus,
+  SendHorizonal,
+  ShieldCheck,
+  Square,
+  X,
+} from 'lucide-react'
 import { memo, useCallback, useEffect, useRef, useState } from 'react'
 import { MarkdownContent } from '@/components/MarkdownContent'
 import { SessionSelect } from '@/components/SessionSelect'
@@ -9,8 +21,18 @@ import { useT } from '@/hooks/useT'
 import { useToast } from '@/hooks/useToast'
 import { getSessionTitlePlaceholders } from '@/i18n'
 import { aiErrorCode, aiRuntimeProps, aiToolNames } from '@/lib/aiAnalytics'
+import { buildChatHistory } from '@/lib/aiContext'
 import { track } from '@/lib/analytics'
 import { aiApi, chatApi } from '@/lib/api'
+import {
+  AttachmentError,
+  attachmentDataUrl,
+  attachmentKind,
+  clipboardAttachmentFiles,
+  MAX_CHAT_ATTACHMENTS,
+  prepareChatAttachment,
+  toModelContent,
+} from '@/lib/chatAttachments'
 import { type EntityType, notifyDataChanged } from '@/lib/dataEvents'
 import { trackMilestone } from '@/lib/milestones'
 import { bucketCount, projectKey, projectProps } from '@/lib/projectIdentity'
@@ -22,10 +44,16 @@ import { useChapterStore } from '@/stores/useChapterStore'
 import { useProjectStore } from '@/stores/useProjectStore'
 import { useSettingsStore } from '@/stores/useSettingsStore'
 import { useUIStore } from '@/stores/useUIStore'
+import type { ChatAttachment } from '@/types'
 
 // Per-run bookkeeping that must survive project switches. Runs themselves live
 // in the agent store, keyed by project + session.
 const EMPTY_TOOL_CALLS: any[] = []
+
+interface PendingAttachment extends ChatAttachment {
+  id: string
+}
+
 const abortControllers = new Map<string, AbortController>()
 const runModifiedEntities = new Map<string, Set<EntityType>>()
 const runPendingEntities = new Map<string, Set<EntityType>>()
@@ -262,9 +290,14 @@ function AIPanelContent() {
   const currentChapter = useChapterStore((s) => s.currentChapter)
   const project = useProjectName()
   const aiFontSize = useSettingsStore((s) => s.settings.aiFontSize)
+  const aiTokenSaving = useSettingsStore((s) => s.settings.aiTokenSaving)
   const [input, setInput] = useState('')
+  const [attachments, setAttachments] = useState<PendingAttachment[]>([])
+  const [attachmentsBusy, setAttachmentsBusy] = useState(false)
+  const [dragActive, setDragActive] = useState(false)
   const [showConsistency, setShowConsistency] = useState(() => !localStorage.getItem('mythpen-hide-consistency'))
   const inputRef = useRef<HTMLTextAreaElement | null>(null)
+  const fileInputRef = useRef<HTMLInputElement | null>(null)
   const msgEndRef = useRef<HTMLDivElement | null>(null)
   const scrollContainerRef = useRef<HTMLDivElement | null>(null)
   const msgIdCounter = useRef(0)
@@ -362,6 +395,7 @@ function AIPanelContent() {
   const saveMsg = (data: {
     role: 'user' | 'ai' | 'system'
     content: string
+    attachments?: ChatAttachment[]
     toolCalls?: any[]
     reasoning?: string
   }) => {
@@ -407,6 +441,11 @@ function AIPanelContent() {
     observer.observe(el)
     return () => observer.disconnect()
   }, [resizeInput])
+
+  // Pending pasted images belong to the session they were added to.
+  useEffect(() => {
+    setAttachments([])
+  }, [project, currentSessionId])
 
   // Load sessions and messages when project changes, auto-create session if none exists
   useEffect(() => {
@@ -482,8 +521,73 @@ function AIPanelContent() {
     showToast(t('ai.stopped'), 'info')
   }
 
+  const removeAttachment = useCallback((id: string) => {
+    setAttachments((prev) => prev.filter((att) => att.id !== id))
+  }, [])
+
+  // Turn picked/dropped/pasted files into composer attachments.
+  const addAttachments = useCallback(
+    (files: File[]) => {
+      if (files.length === 0) return
+      const room = MAX_CHAT_ATTACHMENTS - attachments.length
+      if (room <= 0) {
+        showToast(t('ai.attachmentLimit', { count: MAX_CHAT_ATTACHMENTS }), 'error')
+        return
+      }
+      if (files.length > room) {
+        showToast(t('ai.attachmentLimit', { count: MAX_CHAT_ATTACHMENTS }), 'error')
+      }
+      const batch = files.slice(0, room)
+      setAttachmentsBusy(true)
+      void (async () => {
+        for (const file of batch) {
+          try {
+            const prepared = await prepareChatAttachment(file)
+            setAttachments((prev) =>
+              prev.length >= MAX_CHAT_ATTACHMENTS
+                ? prev
+                : [...prev, { ...prepared, id: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}` }],
+            )
+          } catch (err) {
+            const kind = err instanceof AttachmentError ? err.kind : 'text'
+            const code = err instanceof AttachmentError ? err.code : 'unreadable'
+            const name = err instanceof AttachmentError ? err.name : file.name || 'file'
+            const key =
+              kind === 'image'
+                ? code === 'unsupported'
+                  ? 'ai.imageUnsupported'
+                  : code === 'too_large'
+                    ? 'ai.imageTooLarge'
+                    : 'ai.imageReadFailed'
+                : code === 'unsupported'
+                  ? 'ai.fileUnsupported'
+                  : code === 'too_large'
+                    ? 'ai.fileTooLarge'
+                    : 'ai.fileReadFailed'
+            showToast(t(key, { name }), 'error')
+          }
+        }
+        setAttachmentsBusy(false)
+      })()
+    },
+    [attachments.length, showToast, t],
+  )
+
+  // Paste clipboard images into the composer as attachments.
+  const handlePaste = useCallback(
+    (e: React.ClipboardEvent<HTMLTextAreaElement>) => {
+      const files = clipboardAttachmentFiles(e.clipboardData)
+      if (files.length === 0) return
+      e.preventDefault()
+      addAttachments(files)
+    },
+    [addAttachments],
+  )
+
   const handleSend = () => {
-    if (!project || !currentSessionId || loading || !input.trim()) return
+    if (!project || !currentSessionId || loading || attachmentsBusy) return
+    const userMsg = input.trim()
+    if (!userMsg && attachments.length === 0) return
     // A run belongs to the session it was started from — don't start a second
     // one there, but don't block sends in other projects/sessions either.
     if (useAgentStore.getState().runs[project]?.[currentSessionId]?.status === 'running') return
@@ -491,7 +595,7 @@ function AIPanelContent() {
     const runProject = project
     const runSessionId = currentSessionId
     const key = runKey(runProject, runSessionId)
-    const userMsg = input.trim()
+    const runAttachments: ChatAttachment[] = attachments.map(({ name, mime, data }) => ({ name, mime, data }))
     const isChat = mode === 'collab'
     // Unlock audio while we still have the send gesture; the cue plays later.
     primeCompletionSound()
@@ -500,31 +604,42 @@ function AIPanelContent() {
     startRun(runProject, runSessionId, isChat ? t('ai.taskCollab') : t('ai.taskContinue'))
     runModifiedEntities.set(key, new Set())
 
-    addMessage({ id: nextMsgId(), role: 'user', content: userMsg })
-    saveMsg({ role: 'user', content: userMsg }).catch(() => {})
+    addMessage({
+      id: nextMsgId(),
+      role: 'user',
+      content: userMsg,
+      attachments: runAttachments.length > 0 ? runAttachments : undefined,
+    })
+    saveMsg({
+      role: 'user',
+      content: userMsg,
+      attachments: runAttachments.length > 0 ? runAttachments : undefined,
+    }).catch(() => {})
     setInput('')
+    setAttachments([])
     // Force DOM clear — React 19 batch 处理后 onInput 事件可能恢复旧值
     const el = document.getElementById('ai-chat-input') as HTMLTextAreaElement | null
     if (el) el.value = ''
 
     const ch = currentChapter
 
-    // Build chat history from stored messages.
-    const chatHistory: any[] = messages.map((msg) => ({
-      role: msg.role === 'ai' ? 'assistant' : (msg.role as 'user' | 'system'),
-      content: msg.content,
-    }))
+    // Build chat history from stored messages, applying the token-saving level
+    // (full history at `off`; trimmed messages/attachments at higher levels).
+    const chatHistory: any[] = buildChatHistory(messages, aiTokenSaving)
 
+    // An attachment-only message still needs wording for the prompt template and title.
+    const hasImage = runAttachments.some((att) => attachmentKind(att) === 'image')
+    const promptText = userMsg || t(hasImage ? 'ai.imageOnlyPrompt' : 'ai.fileOnlyPrompt')
     const context = isChat
-      ? t('ai.collabPrompt', { project: runProject, num: ch?.num ?? 0, title: ch?.title ?? '', userMsg })
-      : t('ai.writingPrompt', { project: runProject, num: ch?.num ?? 0, title: ch?.title ?? '', userMsg })
+      ? t('ai.collabPrompt', { project: runProject, num: ch?.num ?? 0, title: ch?.title ?? '', userMsg: promptText })
+      : t('ai.writingPrompt', { project: runProject, num: ch?.num ?? 0, title: ch?.title ?? '', userMsg: promptText })
 
     const isRunVisible = () =>
       useProjectStore.getState().currentProject === runProject &&
       useAgentStore.getState().currentSessionId === runSessionId
 
     const controller = aiApi.chatStream(
-      [...chatHistory, { role: 'user', content: context }],
+      [...chatHistory, { role: 'user', content: toModelContent(context, runAttachments) }],
       runProject,
       // onChunk
       (text: string) => {
@@ -585,7 +700,7 @@ function AIPanelContent() {
         if (visible && fullText) {
           showToast(t('ai.responseComplete'), 'success')
         }
-        generateAITitle(userMsg, fullText || undefined)
+        generateAITitle(promptText, fullText || undefined)
 
         // Only touch visible project data when that project is still on
         // screen; switching back reloads chapters and data anyway.
@@ -835,7 +950,31 @@ function AIPanelContent() {
               {msg.role === 'user' && (
                 <div className="mb-2 flex justify-end">
                   <div className="max-w-[85%] p-2.5 rounded-lg text-[length:var(--ai-font-size)] leading-[1.6] bg-[var(--canvas-elevated)] text-[var(--ink)]">
-                    <MarkdownContent content={msg.content} />
+                    {msg.attachments && msg.attachments.length > 0 && (
+                      <div className="flex flex-wrap gap-1.5 mb-1.5 last:mb-0">
+                        {msg.attachments.map((att, i) =>
+                          attachmentKind(att) === 'image' ? (
+                            <img
+                              key={i}
+                              src={attachmentDataUrl(att)}
+                              alt={att.name}
+                              title={att.name}
+                              className="max-w-[140px] max-h-[110px] rounded-md border border-[var(--hairline)] object-cover"
+                            />
+                          ) : (
+                            <span
+                              key={i}
+                              title={att.name}
+                              className="inline-flex items-center gap-1.5 max-w-[180px] px-2 py-1 rounded-md border border-[var(--hairline)] bg-[var(--canvas-card)] text-[12px] text-[var(--ink-secondary)]"
+                            >
+                              <FileText className="w-3.5 h-3.5 shrink-0 text-[var(--ink-tertiary)]" />
+                              <span className="truncate">{att.name}</span>
+                            </span>
+                          ),
+                        )}
+                      </div>
+                    )}
+                    {msg.content && <MarkdownContent content={msg.content} />}
                   </div>
                 </div>
               )}
@@ -892,68 +1031,175 @@ function AIPanelContent() {
 
       {/* Chat input */}
       <div className="px-4 pb-2 shrink-0">
-        <div className="flex items-end gap-2 bg-[var(--canvas-card)] border border-[var(--hairline)] rounded-lg p-[6px_8px] transition-colors focus-within:border-[var(--accent-gold)]">
-          <textarea
-            ref={inputRef}
-            id="ai-chat-input"
-            name="ai-chat-input"
-            className="flex-1 bg-transparent border-none outline-none resize-none overflow-y-auto font-sans text-[13px] text-[var(--ink)] leading-[1.5] min-h-5"
-            style={{ maxHeight: INPUT_MAX_HEIGHT }}
-            placeholder={mode === 'collab' ? t('ai.placeholderCollab') : t('ai.placeholderWriting')}
-            rows={1}
-            value={input}
-            onChange={(e) => setInput(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
-                e.preventDefault()
-                handleSend()
-              }
-            }}
-            disabled={isRunning}
-          />
-          {isRunning ? (
+        <div
+          className={`bg-[var(--canvas-card)] border rounded-lg p-[6px_8px] transition-colors ${
+            dragActive
+              ? 'border-[var(--accent-gold)] bg-[var(--canvas-mid)]'
+              : 'border-[var(--hairline)] focus-within:border-[var(--accent-gold)]'
+          }`}
+          onDragEnter={(e) => {
+            e.preventDefault()
+            e.stopPropagation()
+            if (!isRunning) setDragActive(true)
+          }}
+          onDragOver={(e) => {
+            e.preventDefault()
+            e.stopPropagation()
+            if (!isRunning) setDragActive(true)
+          }}
+          onDragLeave={(e) => {
+            e.preventDefault()
+            if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setDragActive(false)
+          }}
+          onDrop={(e) => {
+            e.preventDefault()
+            e.stopPropagation()
+            setDragActive(false)
+            if (isRunning) return
+            addAttachments(Array.from(e.dataTransfer.files || []))
+          }}
+        >
+          {attachments.length > 0 && (
+            <div className="flex flex-wrap items-center gap-1.5 px-0.5 pb-1.5">
+              {attachments.map((att) =>
+                attachmentKind(att) === 'image' ? (
+                  <div
+                    key={att.id}
+                    className="relative w-14 h-14 rounded-md overflow-hidden border border-[var(--hairline)] bg-[var(--canvas-elevated)]"
+                  >
+                    <img
+                      src={attachmentDataUrl(att)}
+                      alt={att.name}
+                      title={att.name}
+                      className="w-full h-full object-cover"
+                    />
+                    <button
+                      type="button"
+                      className="absolute top-0.5 right-0.5 w-4 h-4 rounded-full border-none bg-black/65 text-white flex items-center justify-center cursor-pointer transition-colors hover:bg-[var(--error)]"
+                      onClick={() => removeAttachment(att.id)}
+                      title={t('ai.removeAttachment')}
+                      aria-label={t('ai.removeAttachment')}
+                    >
+                      <X className="w-2.5 h-2.5" />
+                    </button>
+                  </div>
+                ) : (
+                  <div
+                    key={att.id}
+                    className="relative flex items-center gap-1.5 h-8 max-w-[190px] pl-2 pr-6 rounded-md border border-[var(--hairline)] bg-[var(--canvas-elevated)]"
+                  >
+                    <FileText className="w-3.5 h-3.5 shrink-0 text-[var(--ink-tertiary)]" />
+                    <span className="text-[12px] text-[var(--ink-secondary)] truncate" title={att.name}>
+                      {att.name}
+                    </span>
+                    <button
+                      type="button"
+                      className="absolute right-1 top-1/2 -translate-y-1/2 w-4 h-4 rounded-full border-none bg-transparent text-[var(--ink-mute)] flex items-center justify-center cursor-pointer transition-colors hover:bg-[var(--error)] hover:text-white"
+                      onClick={() => removeAttachment(att.id)}
+                      title={t('ai.removeAttachment')}
+                      aria-label={t('ai.removeAttachment')}
+                    >
+                      <X className="w-2.5 h-2.5" />
+                    </button>
+                  </div>
+                ),
+              )}
+            </div>
+          )}
+          <div className="flex items-end gap-2">
+            <textarea
+              ref={inputRef}
+              id="ai-chat-input"
+              name="ai-chat-input"
+              className="flex-1 bg-transparent border-none outline-none resize-none overflow-y-auto font-sans text-[13px] text-[var(--ink)] leading-[1.5] min-h-7 py-1"
+              style={{ maxHeight: INPUT_MAX_HEIGHT }}
+              placeholder={mode === 'collab' ? t('ai.placeholderCollab') : t('ai.placeholderWriting')}
+              rows={1}
+              value={input}
+              onChange={(e) => setInput(e.target.value)}
+              onPaste={handlePaste}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
+                  e.preventDefault()
+                  handleSend()
+                }
+              }}
+              disabled={isRunning}
+            />
+            <input
+              ref={fileInputRef}
+              type="file"
+              multiple
+              accept="image/png,image/jpeg,image/webp,image/gif,.txt,.md,.markdown,.json"
+              className="hidden"
+              onChange={(e) => {
+                const files = Array.from(e.target.files || [])
+                e.target.value = ''
+                addAttachments(files)
+              }}
+            />
             <button
               type="button"
-              className="group relative w-7 h-7 rounded-[var(--radius-sm)] border-none bg-transparent text-[var(--error)] cursor-pointer flex items-center justify-center shrink-0"
-              onClick={stopTask}
-              title={t('ai.cancel')}
-              aria-label={t('ai.cancel')}
+              className="w-7 h-7 rounded-[var(--radius-sm)] border-none bg-transparent text-[var(--ink-tertiary)] cursor-pointer flex items-center justify-center shrink-0 transition-colors hover:text-[var(--ink)] hover:bg-[var(--canvas-mid)] disabled:opacity-40 disabled:cursor-default"
+              onClick={() => fileInputRef.current?.click()}
+              disabled={isRunning}
+              title={t('ai.attachFile')}
+              aria-label={t('ai.attachFile')}
             >
-              {/* Warm comet sweeping around the button while the run streams. */}
-              <span aria-hidden="true" className="ai-stop-glow">
-                <span className="ai-stop-glow-clip">
+              <Paperclip className="w-3.5 h-3.5" />
+            </button>
+            {isRunning ? (
+              <button
+                type="button"
+                className="group relative w-7 h-7 rounded-[var(--radius-sm)] border-none bg-transparent text-[var(--error)] cursor-pointer flex items-center justify-center shrink-0"
+                onClick={stopTask}
+                title={t('ai.cancel')}
+                aria-label={t('ai.cancel')}
+              >
+                {/* Warm comet sweeping around the button while the run streams. */}
+                <span aria-hidden="true" className="ai-stop-glow">
+                  <span className="ai-stop-glow-clip">
+                    <span className="ai-stop-streak" />
+                  </span>
+                </span>
+                <span aria-hidden="true" className="ai-stop-ring">
                   <span className="ai-stop-streak" />
                 </span>
-              </span>
-              <span aria-hidden="true" className="ai-stop-ring">
-                <span className="ai-stop-streak" />
-              </span>
-              <span
-                aria-hidden="true"
-                className="absolute inset-0 rounded-[inherit] border border-[var(--hairline-light)] bg-[var(--error-soft)] transition-colors duration-150 group-hover:bg-[var(--error)] group-hover:border-[var(--error)]"
-              />
-              <Square className="relative w-3 h-3 fill-current transition-colors duration-150 group-hover:text-white" />
-            </button>
-          ) : (
-            <button
-              type="button"
-              className="w-7 h-7 rounded-[var(--radius-sm)] border-none bg-[var(--accent-gold)] text-[var(--canvas)] text-sm cursor-pointer flex items-center justify-center shrink-0 hover:bg-[var(--accent-gold-soft)] transition-colors disabled:opacity-40"
-              onClick={handleSend}
-              disabled={!input.trim()}
-            >
-              <SendHorizonal className="w-3.5 h-3.5" />
-            </button>
-          )}
+                <span
+                  aria-hidden="true"
+                  className="absolute inset-0 rounded-[inherit] border border-[var(--hairline-light)] bg-[var(--error-soft)] transition-colors duration-150 group-hover:bg-[var(--error)] group-hover:border-[var(--error)]"
+                />
+                <Square className="relative w-3 h-3 fill-current transition-colors duration-150 group-hover:text-white" />
+              </button>
+            ) : (
+              <button
+                type="button"
+                className="w-7 h-7 rounded-[var(--radius-sm)] border-none bg-[var(--accent-gold)] text-[var(--canvas)] text-sm cursor-pointer flex items-center justify-center shrink-0 hover:bg-[var(--accent-gold-soft)] transition-colors disabled:opacity-40"
+                onClick={handleSend}
+                disabled={(!input.trim() && attachments.length === 0) || attachmentsBusy}
+              >
+                <SendHorizonal className="w-3.5 h-3.5" />
+              </button>
+            )}
+          </div>
         </div>
-        <div className="text-[11px] text-[var(--ink-mute)] mt-1 pl-1 font-sans">
-          <kbd className="bg-[var(--canvas-mid)] px-[5px] py-[1px] rounded-[3px] font-sans text-[10px] text-[var(--ink-tertiary)]">
-            Enter
-          </kbd>{' '}
-          {t('ai.enterSend')} ·{' '}
-          <kbd className="bg-[var(--canvas-mid)] px-[5px] py-[1px] rounded-[3px] font-sans text-[10px] text-[var(--ink-tertiary)]">
-            Shift+Enter
-          </kbd>{' '}
-          {t('ai.enterNewline')}
+        <div
+          className={`text-[11px] mt-1 pl-1 font-sans ${dragActive ? 'text-[var(--accent-gold)]' : 'text-[var(--ink-mute)]'}`}
+        >
+          {dragActive ? (
+            t('ai.dropAttachments')
+          ) : (
+            <>
+              <kbd className="bg-[var(--canvas-mid)] px-[5px] py-[1px] rounded-[3px] font-sans text-[10px] text-[var(--ink-tertiary)]">
+                Enter
+              </kbd>{' '}
+              {t('ai.enterSend')} ·{' '}
+              <kbd className="bg-[var(--canvas-mid)] px-[5px] py-[1px] rounded-[3px] font-sans text-[10px] text-[var(--ink-tertiary)]">
+                Shift+Enter
+              </kbd>{' '}
+              {t('ai.enterNewline')}
+            </>
+          )}
         </div>
       </div>
       <ToastContainer toasts={toasts} onDismiss={dismissToast} />
