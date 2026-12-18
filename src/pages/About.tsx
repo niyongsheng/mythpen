@@ -30,6 +30,7 @@ const FRIEND_LINKS = [
   { name: 'PinShell', url: 'https://pinshell.looplooptech.com' },
   { name: 'Moler', url: 'https://moler.looplooptech.com' },
   { name: 'ARCC', url: 'https://niyongsheng.github.io/arcc/' },
+  { name: 'BestLoad', url: 'https://github.com/niyongsheng/best-load' },
 ]
 
 // Hidden version-cell easter egg: seven quick clicks celebrate with confetti.
