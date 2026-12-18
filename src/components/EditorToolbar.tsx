@@ -1,5 +1,6 @@
-import { Loader, Pen, Redo2, RemoveFormatting, Save, Sparkles, Undo2 } from 'lucide-react'
+import { History, Loader, Pen, Redo2, RemoveFormatting, Save, Sparkles, Undo2 } from 'lucide-react'
 import { useCallback, useEffect, useRef, useState } from 'react'
+import { ChapterHistoryDialog } from '@/components/ChapterHistoryDialog'
 import { useT } from '@/hooks/useT'
 import { aiErrorCode, aiRuntimeProps } from '@/lib/aiAnalytics'
 import { track } from '@/lib/analytics'
@@ -40,6 +41,7 @@ export function EditorToolbar() {
   const currentProject = useProjectStore((s) => s.currentProject)
   const { t } = useT()
   const [loading, setLoading] = useState<'continue' | 'polish' | null>(null)
+  const [historyOpen, setHistoryOpen] = useState(false)
   const abortRef = useRef<AbortController | null>(null)
   const [fmt, setFmt] = useState({ bold: false, italic: false, underline: false })
 
@@ -305,69 +307,85 @@ export function EditorToolbar() {
   }, [loading, currentProject, currentChapter, loadChapterContent])
 
   return (
-    <div className="h-[var(--toolbar-h)] bg-[var(--canvas-soft)] border-b border-[var(--hairline)] flex items-center px-3 gap-0.5 shrink-0">
-      <div className="flex gap-[1px] items-center">
-        <ToolBtn title={t('editor.undo')} onClick={() => handleHistory('undo')}>
-          <Undo2 className="w-3.5 h-3.5" />
-        </ToolBtn>
-        <ToolBtn title={t('editor.redo')} onClick={() => handleHistory('redo')}>
-          <Redo2 className="w-3.5 h-3.5" />
-        </ToolBtn>
-      </div>
-      <span className="w-px h-5 bg-[var(--hairline)] mx-1.5" />
-      <div className="flex gap-[1px] items-center">
-        <ToolBtn onClick={() => handleBlock('h1')}>H1</ToolBtn>
-        <ToolBtn onClick={() => handleBlock('h2')}>H2</ToolBtn>
-      </div>
-      <span className="w-px h-5 bg-[var(--hairline)] mx-1.5" />
-      <div className="flex gap-[1px] items-center">
-        <ToolBtn active={fmt.bold} onClick={() => handleFormat('bold')}>
-          <b>B</b>
-        </ToolBtn>
-        <ToolBtn active={fmt.italic} onClick={() => handleFormat('italic')}>
-          <i>I</i>
-        </ToolBtn>
-        <ToolBtn active={fmt.underline} onClick={() => handleFormat('underline')}>
-          <u>U</u>
-        </ToolBtn>
-      </div>
-      <span className="w-px h-5 bg-[var(--hairline)] mx-1.5" />
-      <div className="flex gap-[1px] items-center">
-        <ToolBtn onClick={handleInsertQuote}>"</ToolBtn>
-        <ToolBtn onClick={handleInsertDivider}>≡</ToolBtn>
-        <ToolBtn onClick={handleInsertCode}>&lt;/&gt;</ToolBtn>
+    <>
+      <div className="h-[var(--toolbar-h)] bg-[var(--canvas-soft)] border-b border-[var(--hairline)] flex items-center px-3 gap-0.5 shrink-0">
+        <div className="flex gap-[1px] items-center">
+          <ToolBtn title={t('editor.undo')} onClick={() => handleHistory('undo')}>
+            <Undo2 className="w-3.5 h-3.5" />
+          </ToolBtn>
+          <ToolBtn title={t('editor.redo')} onClick={() => handleHistory('redo')}>
+            <Redo2 className="w-3.5 h-3.5" />
+          </ToolBtn>
+        </div>
         <span className="w-px h-5 bg-[var(--hairline)] mx-1.5" />
-        <ToolBtn onClick={handleClearFormat}>
-          <RemoveFormatting className="w-3.5 h-3.5" />
-        </ToolBtn>
-      </div>
-      <div className="ml-auto flex items-center gap-1">
-        <ToolBtn title={`${t('common.save')} (${saveShortcut})`} onClick={requestSave}>
-          <Save className="w-3.5 h-3.5" />
-        </ToolBtn>
+        <div className="flex gap-[1px] items-center">
+          <ToolBtn onClick={() => handleBlock('h1')}>H1</ToolBtn>
+          <ToolBtn onClick={() => handleBlock('h2')}>H2</ToolBtn>
+        </div>
         <span className="w-px h-5 bg-[var(--hairline)] mx-1.5" />
-        <button
-          className={`tool-btn-ai-pill inline-flex items-center gap-1 ${loading === 'polish' ? 'opacity-60 pointer-events-none' : ''}`}
-          onClick={handlePolish}
-          disabled={!!loading}
-        >
-          {loading === 'polish' ? (
-            <Loader className="w-3.5 h-3.5 animate-spin" />
-          ) : (
-            <Sparkles className="w-3.5 h-3.5" />
-          )}
-          <span className="text-[12px]">{loading === 'polish' ? t('editor.polishing') : t('editor.polish')}</span>
-        </button>
-        <button
-          className={`tool-btn-ai-pill inline-flex items-center gap-1 ${loading === 'continue' ? 'opacity-60 pointer-events-none' : ''}`}
-          onClick={handleContinue}
-          disabled={!!loading}
-        >
-          {loading === 'continue' ? <Loader className="w-3.5 h-3.5 animate-spin" /> : <Pen className="w-3.5 h-3.5" />}
-          <span className="text-[12px]">{loading === 'continue' ? t('editor.continuing') : t('editor.continue')}</span>
-        </button>
+        <div className="flex gap-[1px] items-center">
+          <ToolBtn active={fmt.bold} onClick={() => handleFormat('bold')}>
+            <b>B</b>
+          </ToolBtn>
+          <ToolBtn active={fmt.italic} onClick={() => handleFormat('italic')}>
+            <i>I</i>
+          </ToolBtn>
+          <ToolBtn active={fmt.underline} onClick={() => handleFormat('underline')}>
+            <u>U</u>
+          </ToolBtn>
+        </div>
+        <span className="w-px h-5 bg-[var(--hairline)] mx-1.5" />
+        <div className="flex gap-[1px] items-center">
+          <ToolBtn onClick={handleInsertQuote}>"</ToolBtn>
+          <ToolBtn onClick={handleInsertDivider}>≡</ToolBtn>
+          <ToolBtn onClick={handleInsertCode}>&lt;/&gt;</ToolBtn>
+          <span className="w-px h-5 bg-[var(--hairline)] mx-1.5" />
+          <ToolBtn onClick={handleClearFormat}>
+            <RemoveFormatting className="w-3.5 h-3.5" />
+          </ToolBtn>
+        </div>
+        <div className="ml-auto flex items-center gap-1">
+          <ToolBtn title={t('history.open')} onClick={() => setHistoryOpen(true)} disabled={!currentChapter}>
+            <History className="w-3.5 h-3.5" />
+          </ToolBtn>
+          <ToolBtn title={`${t('common.save')} (${saveShortcut})`} onClick={requestSave}>
+            <Save className="w-3.5 h-3.5" />
+          </ToolBtn>
+          <span className="w-px h-5 bg-[var(--hairline)] mx-1.5" />
+          <button
+            className={`tool-btn-ai-pill inline-flex items-center gap-1 ${loading === 'polish' ? 'opacity-60 pointer-events-none' : ''}`}
+            onClick={handlePolish}
+            disabled={!!loading}
+          >
+            {loading === 'polish' ? (
+              <Loader className="w-3.5 h-3.5 animate-spin" />
+            ) : (
+              <Sparkles className="w-3.5 h-3.5" />
+            )}
+            <span className="text-[12px]">{loading === 'polish' ? t('editor.polishing') : t('editor.polish')}</span>
+          </button>
+          <button
+            className={`tool-btn-ai-pill inline-flex items-center gap-1 ${loading === 'continue' ? 'opacity-60 pointer-events-none' : ''}`}
+            onClick={handleContinue}
+            disabled={!!loading}
+          >
+            {loading === 'continue' ? <Loader className="w-3.5 h-3.5 animate-spin" /> : <Pen className="w-3.5 h-3.5" />}
+            <span className="text-[12px]">
+              {loading === 'continue' ? t('editor.continuing') : t('editor.continue')}
+            </span>
+          </button>
+        </div>
       </div>
-    </div>
+      {historyOpen && currentChapter && currentProject && (
+        <ChapterHistoryDialog
+          project={currentProject}
+          chapterNum={currentChapter.num}
+          chapterTitle={currentChapter.title}
+          volumeId={currentChapter.volumeId}
+          onClose={() => setHistoryOpen(false)}
+        />
+      )}
+    </>
   )
 }
 
@@ -375,11 +393,13 @@ function ToolBtn({
   children,
   onClick,
   active,
+  disabled,
   title,
 }: {
   children: React.ReactNode
   onClick?: () => void
   active?: boolean
+  disabled?: boolean
   title?: string
 }) {
   return (
@@ -387,9 +407,10 @@ function ToolBtn({
       type="button"
       title={title}
       aria-label={title}
+      disabled={disabled}
       className={`w-7 h-7 flex items-center justify-center rounded-[var(--radius-sm)] text-sm transition-colors cursor-pointer border-none
         ${active ? 'text-[var(--accent-gold)]' : 'text-[var(--ink-tertiary)]'}
-        hover:bg-[var(--canvas-card)] hover:text-[var(--ink)]`}
+        hover:bg-[var(--canvas-card)] hover:text-[var(--ink)] disabled:opacity-40 disabled:cursor-not-allowed`}
       onClick={onClick}
       onMouseDown={(e) => e.preventDefault()}
     >
