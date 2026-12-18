@@ -4,8 +4,8 @@
  */
 const { buildProjectContext } = require('./context');
 
-function buildWritingPrompt(projectName) {
-  const context = buildProjectContext(projectName);
+function buildWritingPrompt(projectName, options = {}) {
+  const context = buildProjectContext(projectName, options);
 
   return `你是一位经验丰富专业的小说创作助手，帮助作者高质量完稿。
 
@@ -187,8 +187,8 @@ ${context}
  * (DSML) as literal text, which the route then appended to the chapter.
  * This prompt contains no tool instructions and forbids tool markup outright.
  */
-function buildContinuePrompt(projectName) {
-  const context = buildProjectContext(projectName, { toolHints: false });
+function buildContinuePrompt(projectName, options = {}) {
+  const context = buildProjectContext(projectName, { toolHints: false, ...options });
 
   return `你是一位经验丰富的小说写作助手，负责续写和润色正文。
 

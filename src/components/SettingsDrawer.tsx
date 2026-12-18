@@ -1,5 +1,6 @@
 import {
   Bot,
+  DatabaseBackup,
   Download,
   Eye,
   EyeOff,
@@ -21,6 +22,7 @@ import { LanguageSelect } from '@/components/LanguageSelect'
 import { Select } from '@/components/Select'
 import { useMountTransition } from '@/hooks/useMountTransition'
 import { useT } from '@/hooks/useT'
+import { AI_TOKEN_SAVING_LEVELS } from '@/lib/aiContext'
 import { apiUrl } from '@/lib/api'
 import { refreshAllData } from '@/lib/dataEvents'
 import { playSound } from '@/lib/sound'
@@ -328,6 +330,33 @@ export function SettingsDrawer() {
                 </span>
               </div>
             </SettingRow>
+            <SettingRow label={t('settings.aiTokenSaving')} desc={t('settings.aiTokenSavingDesc')}>
+              <div className="flex flex-col items-end gap-1">
+                <input
+                  type="range"
+                  min={0}
+                  max={AI_TOKEN_SAVING_LEVELS.length - 1}
+                  step={1}
+                  aria-label={t('settings.aiTokenSaving')}
+                  aria-valuetext={t(`settings.aiTokenSaving_${settings.aiTokenSaving}`)}
+                  className="range-slider w-[140px]"
+                  value={Math.max(0, AI_TOKEN_SAVING_LEVELS.indexOf(settings.aiTokenSaving))}
+                  onChange={(e) =>
+                    updateSetting('aiTokenSaving', AI_TOKEN_SAVING_LEVELS[Number(e.target.value)] ?? 'off')
+                  }
+                />
+                <div className="flex w-[140px] justify-between text-[10px] text-[var(--ink-mute)]">
+                  {AI_TOKEN_SAVING_LEVELS.map((level) => (
+                    <span
+                      key={level}
+                      className={level === settings.aiTokenSaving ? 'text-[var(--accent-gold)]' : undefined}
+                    >
+                      {t(`settings.aiTokenSaving_${level}`)}
+                    </span>
+                  ))}
+                </div>
+              </div>
+            </SettingRow>
           </div>
 
           {/* ── AI Service ── */}
@@ -446,6 +475,25 @@ export function SettingsDrawer() {
               <FlaskConical className="w-3.5 h-3.5 mr-1" />
               {t('settings.experimental')}
             </div>
+          </div>
+
+          {/* ── Backup ── */}
+          <div className="mb-7">
+            <div className="text-[11px] font-medium text-[var(--ink-mute)] tracking-[0.06em] uppercase mb-3">
+              <DatabaseBackup className="w-3.5 h-3.5 inline-block mr-1" /> {t('settings.backup')}
+            </div>
+            <SettingRow label={t('settings.backupTrigger')} desc={t('settings.backupTriggerDesc')}>
+              <Select<'auto' | 'manual'>
+                ariaLabel={t('settings.backupTrigger')}
+                className="w-[136px]"
+                value={settings.backupTrigger ?? 'auto'}
+                options={[
+                  { value: 'auto', label: t('settings.backupTriggerAuto') },
+                  { value: 'manual', label: t('settings.backupTriggerManual') },
+                ]}
+                onChange={(value) => updateSetting('backupTrigger', value)}
+              />
+            </SettingRow>
           </div>
 
           {/* ── Privacy ── */}

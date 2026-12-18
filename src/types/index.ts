@@ -119,6 +119,8 @@ export interface Memory {
 }
 
 // ─── Character Relation ───
+export type RelationDirection = 'both' | 'a_to_b' | 'b_to_a'
+
 export interface CharacterRelation {
   id: string
   characterAId: string
@@ -128,8 +130,36 @@ export interface CharacterRelation {
   intensity: number
   startedAt: string
   endedAt: string
+  direction: RelationDirection
+  startChapter: number | null
+  endChapter: number | null
   layoutX?: number
   layoutY?: number
+}
+
+export interface ProjectBackup {
+  id: string
+  projectId: string
+  projectName: string
+  reason: 'manual' | 'auto' | 'pre-ai' | 'pre-migration' | 'before-restore' | 'shutdown' | string
+  createdAt: string
+  size: number
+  schemaVersion: number
+  wordCount: number
+  chapterCount: number
+}
+
+export interface ChapterVersion {
+  id: string
+  chapterId: number
+  chapterNum: number
+  title: string
+  wordCount: number
+  source: string
+  label: string
+  createdAt: string
+  /** Only present when fetching a single version. */
+  content?: string
 }
 
 // ─── Timeline ───
@@ -154,10 +184,19 @@ export interface AgentTask {
   outputTokens?: number
 }
 
+/** A pasted image attached to a user chat message. */
+export interface ChatAttachment {
+  name: string
+  mime: string
+  /** Base64 payload without the `data:<mime>;base64,` prefix. */
+  data: string
+}
+
 export interface ChatMessage {
   id: string
   role: 'user' | 'ai' | 'system'
   content: string
+  attachments?: ChatAttachment[]
   toolCalls?: { id: string; name: string; arguments: any; status?: string; result?: any }[]
   /** Model thinking content, persisted for AI messages only. */
   reasoning?: string
@@ -173,6 +212,9 @@ export type WritingLanguage = LanguageCode
 
 /** Completion cue played after an AI reply finishes. */
 export type SoundEffect = 'off' | 'chime' | 'soft' | 'piano' | 'wood' | 'pulse'
+
+/** How aggressively AI context is trimmed to save tokens. */
+export type AiTokenSavingLevel = 'off' | 'light' | 'balanced' | 'aggressive'
 
 export interface AppSettings {
   apiKey: string
@@ -190,9 +232,13 @@ export interface AppSettings {
   aiFontSize: number
   /** How the AI panel takes space: float over the page or dock beside it. */
   aiChatStyle: 'float' | 'dock'
+  /** Token-saving level applied to AI chat history and server-side context. */
+  aiTokenSaving: AiTokenSavingLevel
   autoSaveInterval: number
   soundEffect: SoundEffect
   backupEnabled: boolean
+  /** Whether project backups are created automatically or only on demand. */
+  backupTrigger: 'auto' | 'manual'
   anonymousStats: boolean
   accentColor: string
   maxOutputTokens: number

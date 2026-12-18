@@ -6,6 +6,7 @@ const path = require('path');
 const fs = require('fs');
 const os = require('os');
 const db = require('../db');
+const backup = require('../backup');
 const { saveAuthorNotes } = require('../author-notes');
 const { ALLOWED_GENRES, normalizeGenre } = require('../genres');
 const { ALLOWED_STYLES } = require('../styles');
@@ -30,6 +31,20 @@ function updateRecord(projectName, table, id, body, allowedFields, addUpdatedAt)
   params.push(id);
   const changes = db.projectExecute(projectName, `UPDATE ${table} SET ${fields.join(', ')} WHERE id = ?`, params);
   return changes;
+}
+
+const RELATION_DIRECTIONS = ['both', 'a_to_b', 'b_to_a'];
+
+function normalizeRelationDirection(value) {
+  return RELATION_DIRECTIONS.includes(value) ? value : 'both';
+}
+
+/** Relation chapter bounds are optional positive integers; '' / null clears them. */
+function parseRelationChapter(value) {
+  if (value === undefined) return undefined;
+  if (value === null || value === '') return null;
+  const n = parseInt(value, 10);
+  return Number.isFinite(n) && n > 0 ? n : null;
 }
 
 // ═══════════════════════════════════════════
@@ -233,6 +248,11 @@ router.delete('/projects/:name', (req, res) => {
   }
 
   db.dbExecute('DELETE FROM recent_projects WHERE name = ?', [name]);
+  try {
+    backup.deleteProjectBackups(filePath);
+  } catch (err) {
+    console.warn('[Backup] Failed to delete project backups:', err.message);
+  }
   res.json({ success: true });
 });
 
@@ -350,6 +370,56 @@ router.delete('/:project/chapters/:num', (req, res) => {
   if (changes === 0) return res.status(404).json({ error: { message: `章节 ${req.params.num} 不存在` } });
   db.recalculateWordCount(project(req.params.project));
   res.json({ success: true, deleted_num: parseInt(req.params.num) });
+});
+
+// ─── Chapter version history ───
+router.get('/:project/chapters/:num/versions', (req, res) => {
+  const pn = project(req.params.project);
+  const chapter = db.projectGet(pn, 'SELECT id FROM chapters WHERE num = ?', [parseInt(req.params.num)]);
+  if (!chapter) return res.status(404).json({ error: { code: 'DB_NOT_FOUND', message: `章节 ${req.params.num} 不存在`, recoverable: true } });
+  const rows = db.projectQuery(pn,
+    `SELECT id, chapter_id, chapter_num, title, word_count, source, label, created_at
+     FROM chapter_versions WHERE chapter_id = ? ORDER BY created_at DESC, rowid DESC`,
+    [chapter.id]
+  );
+  res.json(rows);
+});
+
+router.post('/:project/chapters/:num/versions', (req, res) => {
+  const pn = project(req.params.project);
+  const num = parseInt(req.params.num);
+  const chapter = db.projectGet(pn, 'SELECT id, content FROM chapters WHERE num = ?', [num]);
+  if (!chapter) return res.status(404).json({ error: { code: 'DB_NOT_FOUND', message: `章节 ${num} 不存在`, recoverable: true } });
+  if (!(chapter.content || '').trim()) {
+    return res.status(400).json({ error: { code: 'EMPTY_CHAPTER', message: '当前章节还没有正文，无法保存快照', recoverable: true } });
+  }
+  const created = db.snapshotChapterVersion(pn, num, 'manual', '');
+  res.status(201).json(created);
+});
+
+router.get('/:project/chapter-versions/:id', (req, res) => {
+  const row = db.projectGet(project(req.params.project), 'SELECT * FROM chapter_versions WHERE id = ?', [req.params.id]);
+  if (!row) return res.status(404).json({ error: { code: 'DB_NOT_FOUND', message: '版本不存在', recoverable: true } });
+  res.json(row);
+});
+
+router.post('/:project/chapter-versions/:id/restore', (req, res) => {
+  const pn = project(req.params.project);
+  const version = db.projectGet(pn, 'SELECT * FROM chapter_versions WHERE id = ?', [req.params.id]);
+  if (!version) return res.status(404).json({ error: { code: 'DB_NOT_FOUND', message: '版本不存在', recoverable: true } });
+  const chapter = db.projectGet(pn, 'SELECT * FROM chapters WHERE id = ?', [version.chapter_id]);
+  if (!chapter) return res.status(404).json({ error: { code: 'DB_NOT_FOUND', message: '章节不存在，可能已被删除', recoverable: true } });
+  // Keep the text being replaced recoverable as well.
+  db.snapshotChapterVersion(pn, chapter.num, 'restore', '', { skipUnchanged: true });
+  const content = version.content || '';
+  const wc = db.countWords(content);
+  db.projectExecute(pn,
+    "UPDATE chapters SET content = ?, word_count = ?, updated_at = datetime('now') WHERE id = ?",
+    [content, wc, chapter.id]
+  );
+  db.recalculateWordCount(pn);
+  const updated = db.projectGet(pn, 'SELECT * FROM chapters WHERE num = ?', [chapter.num]);
+  res.json({ chapter: updated, restored_version_id: version.id });
 });
 
 router.get('/:project/volumes', (req, res) => {
@@ -777,18 +847,75 @@ router.get('/:project/relations', (req, res) => {
   res.json(rows);
 });
 
+router.get('/:project/relations/layout', (req, res) => {
+  const rows = db.projectQuery(project(req.params.project), 'SELECT character_id, x, y FROM character_positions');
+  const positions = {};
+  for (const row of rows) {
+    if (row.character_id && Number.isFinite(row.x) && Number.isFinite(row.y)) {
+      positions[row.character_id] = { x: row.x, y: row.y };
+    }
+  }
+  res.json({ positions });
+});
+
+router.put('/:project/relations/layout', (req, res) => {
+  const pn = project(req.params.project);
+  const positions = req.body?.positions;
+  if (!positions || typeof positions !== 'object' || Array.isArray(positions)) {
+    return res.status(400).json({ error: { code: 'INVALID_PARAMS', message: 'positions is required', recoverable: true } });
+  }
+  const knownIds = new Set(db.projectQuery(pn, 'SELECT id FROM characters').map((row) => row.id));
+  const entries = Object.entries(positions).filter(([id, point]) =>
+    knownIds.has(id) && point && Number.isFinite(point.x) && Number.isFinite(point.y)
+  );
+  for (const [id, point] of entries) {
+    db.projectExecute(pn,
+      `INSERT INTO character_positions (character_id, x, y, updated_at) VALUES (?, ?, ?, datetime('now'))
+       ON CONFLICT(character_id) DO UPDATE SET x = excluded.x, y = excluded.y, updated_at = datetime('now')`,
+      [id, point.x, point.y]
+    );
+  }
+  res.json({ success: true, count: entries.length });
+});
+
 router.post('/:project/relations', (req, res) => {
-  const { character_a_id, character_b_id, relation_type, description = '', intensity = 3 } = req.body || {};
+  const {
+    character_a_id, character_b_id, relation_type, description = '', intensity = 3,
+    direction, start_chapter, end_chapter,
+  } = req.body || {};
+  const dir = normalizeRelationDirection(direction);
+  const startChapter = parseRelationChapter(start_chapter) ?? null;
+  const endChapter = parseRelationChapter(end_chapter) ?? null;
+  if (startChapter !== null && endChapter !== null && startChapter > endChapter) {
+    return res.status(400).json({ error: { code: 'INVALID_PARAMS', message: '起始章节不能大于结束章节', recoverable: true } });
+  }
   const id = randomUUID();
   db.projectExecute(project(req.params.project),
-    'INSERT INTO character_relations (id, character_a_id, character_b_id, relation_type, description, intensity) VALUES (?, ?, ?, ?, ?, ?)',
-    [id, character_a_id, character_b_id, relation_type, description, intensity]
+    `INSERT INTO character_relations
+      (id, character_a_id, character_b_id, relation_type, description, intensity, direction, start_chapter, end_chapter)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    [id, character_a_id, character_b_id, relation_type, description, intensity, dir, startChapter, endChapter]
   );
   res.status(201).json({ id });
 });
 
 router.put('/:project/relations/:id', (req, res) => {
-  const changes = updateRecord(project(req.params.project), 'character_relations', req.params.id, req.body, ['relation_type', 'description', 'intensity'], false);
+  const pn = project(req.params.project);
+  const existing = db.projectGet(pn, 'SELECT * FROM character_relations WHERE id = ?', [req.params.id]);
+  if (!existing) return res.status(404).json({ error: { message: '关系不存在' } });
+  const body = { ...(req.body || {}) };
+  if (body.direction !== undefined) body.direction = normalizeRelationDirection(body.direction);
+  if (body.start_chapter !== undefined) body.start_chapter = parseRelationChapter(body.start_chapter);
+  if (body.end_chapter !== undefined) body.end_chapter = parseRelationChapter(body.end_chapter);
+  const nextStart = body.start_chapter !== undefined ? body.start_chapter : existing.start_chapter;
+  const nextEnd = body.end_chapter !== undefined ? body.end_chapter : existing.end_chapter;
+  if (nextStart !== null && nextStart !== undefined && nextEnd !== null && nextEnd !== undefined && nextStart > nextEnd) {
+    return res.status(400).json({ error: { code: 'INVALID_PARAMS', message: '起始章节不能大于结束章节', recoverable: true } });
+  }
+  const changes = updateRecord(
+    pn, 'character_relations', req.params.id, body,
+    ['relation_type', 'description', 'intensity', 'direction', 'start_chapter', 'end_chapter'], false
+  );
   if (changes === null) return res.status(400).json({ error: { message: '没有要更新的字段' } });
   if (changes === 0) return res.status(404).json({ error: { message: '关系不存在' } });
   res.json({ success: true });
@@ -874,6 +1001,66 @@ router.delete('/:project/timeline/:id', (req, res) => {
   const changes = db.projectExecute(project(req.params.project), 'DELETE FROM timeline_events WHERE id = ?', [req.params.id]);
   if (changes === 0) return res.status(404).json({ error: { message: '事件不存在' } });
   res.json({ success: true });
+});
+
+// ═══════════════════════════════════════════
+// PROJECT BACKUPS
+// ═══════════════════════════════════════════
+
+function sendBackupError(res, err) {
+  const status = err.status || 500;
+  if (status >= 500) Sentry.captureException(err, { tags: { area: 'backup' } });
+  res.status(status).json({
+    error: { code: err.code || 'BACKUP_ERROR', message: err.message, recoverable: err.recoverable ?? true },
+  });
+}
+
+router.get('/:project/backups', (req, res) => {
+  try {
+    res.json({
+      trigger: backup.getBackupTriggerMode(),
+      backups: backup.listBackups(req.params.project),
+    });
+  } catch (err) {
+    sendBackupError(res, err);
+  }
+});
+
+router.post('/:project/backups', (req, res) => {
+  try {
+    const result = backup.createBackup(req.params.project, 'manual', { force: true });
+    res.status(201).json(result);
+  } catch (err) {
+    sendBackupError(res, err);
+  }
+});
+
+router.post('/:project/backups/:id/restore', (req, res) => {
+  try {
+    res.json(backup.restoreBackup(req.params.project, req.params.id));
+  } catch (err) {
+    sendBackupError(res, err);
+  }
+});
+
+router.delete('/:project/backups/:id', (req, res) => {
+  try {
+    res.json(backup.deleteBackup(req.params.project, req.params.id));
+  } catch (err) {
+    sendBackupError(res, err);
+  }
+});
+
+router.get('/:project/backups/:id/download', (req, res) => {
+  try {
+    const filePath = backup.getBackupFilePath(req.params.project, req.params.id);
+    const filename = `${req.params.project}-${req.params.id}.mythpen.db`.replace(/[\\/:*?"<>|]/g, '_');
+    res.setHeader('Content-Type', 'application/octet-stream');
+    res.setHeader('Content-Disposition', `attachment; filename*=UTF-8''${encodeURIComponent(filename)}`);
+    fs.createReadStream(filePath).pipe(res);
+  } catch (err) {
+    sendBackupError(res, err);
+  }
 });
 
 // ═══════════════════════════════════════════
@@ -1587,6 +1774,44 @@ router.delete('/:project/chat/sessions/:id', (req, res) => {
 // CHAT MESSAGES (per-project)
 // ═══════════════════════════════════════════
 
+const MAX_MESSAGE_ATTACHMENTS = 4;
+const MAX_ATTACHMENT_BASE64_LENGTH = 8 * 1024 * 1024; // ~6MB binary
+const MAX_TEXT_ATTACHMENT_BASE64_LENGTH = 1024 * 1024; // ~750KB, frontend caps at 200KB
+const IMAGE_MIME_TYPES = /^image\/(png|jpeg|webp|gif)$/;
+const TEXT_MIME_TYPES = /^(text\/(plain|markdown|x-markdown)|application\/json)$/;
+const TEXT_FILE_EXTENSIONS = /\.(txt|md|markdown|json)$/i;
+
+function parseAttachments(raw) {
+  try {
+    const list = JSON.parse(raw || '[]');
+    return Array.isArray(list) ? list : [];
+  } catch {
+    return [];
+  }
+}
+
+/** Keep only well-formed image or text-document attachments; malformed entries are dropped. */
+function normalizeAttachments(list) {
+  if (!Array.isArray(list)) return [];
+  return list
+    .filter((item) => {
+      if (!item || typeof item.name !== 'string' || typeof item.mime !== 'string' || typeof item.data !== 'string') {
+        return false;
+      }
+      if (item.data.length === 0) return false;
+      if (IMAGE_MIME_TYPES.test(item.mime)) {
+        return item.data.length <= MAX_ATTACHMENT_BASE64_LENGTH;
+      }
+      return (
+        TEXT_MIME_TYPES.test(item.mime) &&
+        TEXT_FILE_EXTENSIONS.test(item.name) &&
+        item.data.length <= MAX_TEXT_ATTACHMENT_BASE64_LENGTH
+      );
+    })
+    .slice(0, MAX_MESSAGE_ATTACHMENTS)
+    .map((item) => ({ name: item.name.slice(0, 120), mime: item.mime, data: item.data }));
+}
+
 router.get('/:project/chat/messages', (req, res) => {
   const { session_id } = req.query;
   let sql = 'SELECT * FROM chat_messages';
@@ -1601,6 +1826,7 @@ router.get('/:project/chat/messages', (req, res) => {
     id: r.id,
     role: r.role,
     content: r.content,
+    attachments: parseAttachments(r.attachments),
     toolCalls: JSON.parse(r.tool_calls || '[]'),
     reasoning: r.reasoning || '',
     createdAt: r.created_at,
@@ -1610,7 +1836,14 @@ router.get('/:project/chat/messages', (req, res) => {
 
 router.post('/:project/chat/messages', (req, res) => {
   const { role, content, toolCalls, reasoning = '', session_id } = req.body || {};
-  if (!role || !content || !session_id) {
+  const contentText = typeof content === 'string' ? content : '';
+  // An image-only message has empty text; the attachment itself is the content.
+  const rawAttachments = req.body?.attachments;
+  const attachments = normalizeAttachments(rawAttachments);
+  if (Array.isArray(rawAttachments) && rawAttachments.length > 0 && attachments.length !== rawAttachments.length) {
+    return res.status(400).json({ error: { code: 'INVALID_ATTACHMENTS', message: 'invalid or too many attachments', recoverable: true } });
+  }
+  if (!role || (!contentText && attachments.length === 0) || !session_id) {
     return res.status(400).json({ error: { code: 'INVALID_PARAMS', message: 'role, content and session_id are required', recoverable: true } });
   }
   if (!['user', 'ai', 'system'].includes(role)) {
@@ -1619,8 +1852,8 @@ router.post('/:project/chat/messages', (req, res) => {
   const id = randomUUID();
   const reasoningText = typeof reasoning === 'string' ? reasoning : '';
   db.projectExecute(project(req.params.project),
-    'INSERT INTO chat_messages (id, session_id, role, content, tool_calls, reasoning) VALUES (?, ?, ?, ?, ?, ?)',
-    [id, session_id, role, content, JSON.stringify(toolCalls || []), reasoningText]
+    'INSERT INTO chat_messages (id, session_id, role, content, tool_calls, reasoning, attachments) VALUES (?, ?, ?, ?, ?, ?, ?)',
+    [id, session_id, role, contentText, JSON.stringify(toolCalls || []), reasoningText, JSON.stringify(attachments)]
   );
   // Update session's updated_at
   db.projectExecute(project(req.params.project),
@@ -1629,7 +1862,8 @@ router.post('/:project/chat/messages', (req, res) => {
   res.status(201).json({
     id,
     role,
-    content,
+    content: contentText,
+    attachments,
     toolCalls: toolCalls || [],
     reasoning: reasoningText,
     session_id,

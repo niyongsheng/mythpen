@@ -8,8 +8,8 @@
  */
 const { buildProjectContext } = require('./context');
 
-function buildTaskPrompt(projectName) {
-  const context = buildProjectContext(projectName, { toolHints: false });
+function buildTaskPrompt(projectName, options = {}) {
+  const context = buildProjectContext(projectName, { toolHints: false, ...options });
 
   return `你是一位经验丰富的小说创作助手，正在完成一项独立的任务。
 

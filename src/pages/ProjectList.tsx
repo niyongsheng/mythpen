@@ -1,5 +1,6 @@
-import { BookOpen, Pencil, Trash2, X } from 'lucide-react'
+import { BookOpen, DatabaseBackup, Pencil, Trash2, X } from 'lucide-react'
 import { useState } from 'react'
+import { BackupDialog } from '@/components/BackupDialog'
 import { ProjectIcon } from '@/components/ProjectIcon'
 import { SimpleCreateDialog } from '@/components/SimpleCreateDialog'
 import { useT } from '@/hooks/useT'
@@ -20,13 +21,14 @@ function formatDate(dateStr: string): string {
 }
 
 export function ProjectList() {
-  const { projects, setCurrentProject, showProjectList, deleteProject, renameProject } = useProjectStore()
+  const { projects, setCurrentProject, showProjectList, deleteProject, renameProject, loadProjects } = useProjectStore()
   const { setProjectDialogOpen } = useUIStore()
   const { t } = useT()
   const totalWords = projects.reduce((s, p) => s + p.wordCount, 0)
 
   const [deleteTarget, setDeleteTarget] = useState<string | null>(null)
   const [renameTarget, setRenameTarget] = useState<string | null>(null)
+  const [backupTarget, setBackupTarget] = useState<string | null>(null)
 
   if (!showProjectList) return null
 
@@ -81,8 +83,18 @@ export function ProjectList() {
                     setCurrentProject(p.name)
                   }}
                 >
-                  {/* Rename / delete actions — visible on hover */}
+                  {/* Backup / rename / delete actions — visible on hover */}
                   <div className="absolute top-3 right-3 flex items-center gap-1 opacity-0 group-hover:opacity-100 transition-all">
+                    <button
+                      className="w-7 h-7 flex items-center justify-center rounded-md hover:bg-[var(--canvas-mid)] text-[var(--ink-tertiary)] hover:text-[var(--accent-gold)] transition-all"
+                      onClick={(e) => {
+                        e.stopPropagation()
+                        setBackupTarget(p.name)
+                      }}
+                      title={t('backup.title')}
+                    >
+                      <DatabaseBackup size={14} />
+                    </button>
                     <button
                       className="w-7 h-7 flex items-center justify-center rounded-md hover:bg-[var(--canvas-mid)] text-[var(--ink-tertiary)] hover:text-[var(--accent-gold)] transition-all"
                       onClick={(e) => {
@@ -207,6 +219,9 @@ export function ProjectList() {
             </div>
           </div>
         </div>
+      )}
+      {backupTarget && (
+        <BackupDialog project={backupTarget} onClose={() => setBackupTarget(null)} onRestored={() => loadProjects()} />
       )}
     </>
   )

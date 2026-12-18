@@ -48,6 +48,28 @@ function nonSystemMessages(messages) {
   return (messages || []).filter((msg) => msg.role !== 'system');
 }
 
+/**
+ * Convert an OpenAI-style message content (string or multimodal parts) into
+ * Claude content blocks. Image parts are `image_url` data URLs produced by the
+ * composer's pasted-image attachments.
+ */
+function toClaudeContent(content) {
+  if (!Array.isArray(content)) return content || '';
+  const blocks = [];
+  for (const part of content) {
+    if (part?.type === 'text' && typeof part.text === 'string' && part.text) {
+      blocks.push({ type: 'text', text: part.text });
+    } else if (part?.type === 'image_url') {
+      const url = typeof part.image_url === 'string' ? part.image_url : part.image_url?.url;
+      const match = /^data:([^;,]+);base64,(.+)$/s.exec(String(url || ''));
+      if (match) {
+        blocks.push({ type: 'image', source: { type: 'base64', media_type: match[1], data: match[2] } });
+      }
+    }
+  }
+  return blocks.length > 0 ? blocks : '';
+}
+
 function toClaudeMessages(openaiMessages) {
   const msgs = [];
   for (const msg of openaiMessages) {
@@ -74,10 +96,10 @@ function toClaudeMessages(openaiMessages) {
     } else {
       // Regular user/assistant message
       // Claude requires content to be an array when there are tool blocks in conversation
-      // but for plain text messages we can use a string
+      // but for plain text messages we can use a string; multimodal parts become blocks.
       msgs.push({
         role: msg.role,
-        content: msg.content || '',
+        content: toClaudeContent(msg.content),
       });
     }
   }

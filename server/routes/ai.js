@@ -1,6 +1,7 @@
 const express = require('express');
 const Sentry = require('../instrument');
 const db = require('../db');
+const backup = require('../backup');
 const { TOOL_REGISTRY, getToolsForRequest, executeTool } = require('../tools');
 const { createAIAdapter, requiresReasoningEcho } = require('../ai-adapter');
 const { getAiConfig, needsApiKey } = require('../ai-config');
@@ -51,6 +52,25 @@ function describeAIError(err) {
   }
 }
 
+/** Context trimming mode for the configured token-saving level. */
+function compactContextLevel(tokenSaving) {
+  if (tokenSaving === 'balanced' || tokenSaving === 'aggressive') return tokenSaving;
+  return false;
+}
+
+/**
+ * Cap an oversized tool result kept in the conversation. Keep the head and
+ * tail so the model still sees summary fields (e.g. `total`) and trailing
+ * entries instead of a JSON value cut off mid-way.
+ */
+function truncateToolResult(text, limit) {
+  if (limit <= 0 || text.length <= limit) return text;
+  const headLen = Math.floor(limit * 0.7);
+  const tailLen = Math.max(1, limit - headLen);
+  const omitted = text.length - headLen - tailLen;
+  return `${text.slice(0, headLen)}…（中间省略 ${omitted} 字符，工具结果过长已截断，原长 ${text.length} 字符）…${text.slice(-tailLen)}`;
+}
+
 // ─── AI Chat Completion (non-streaming) ───
 router.post('/ai/chat', async (req, res) => {
   try {
@@ -77,12 +97,18 @@ router.post('/ai/chat', async (req, res) => {
     if (needsApiKey(aiConfig)) {
       return res.status(400).json({ error: NOT_CONFIGURED });
     }
+    // In auto mode keep a pre-AI snapshot before the model can use tools.
+    backup.maybeAutoBackup(project, 'pre-ai');
     const adapter = createAIAdapter(aiConfig.apiModel, aiConfig, aiConfig.apiType);
     // Page-level AI calls send their task contract as a system message; the
     // adapter merges system roles into the top-level prompt (Claude rejects
     // system roles inside `messages`, and some OpenAI-compatible providers only
     // accept a single system message).
-    const result = await adapter.complete(buildTaskPrompt(project), messages, null);
+    const result = await adapter.complete(
+      buildTaskPrompt(project, { compact: compactContextLevel(aiConfig.tokenSaving) }),
+      messages,
+      null,
+    );
 
     // Record token usage
     if (result.usage.inputTokens || result.usage.outputTokens) {
@@ -131,8 +157,16 @@ router.post('/ai/chat/stream', async (req, res) => {
     if (needsApiKey(aiConfig)) {
       return res.status(400).json({ error: NOT_CONFIGURED });
     }
+    backup.maybeAutoBackup(project, 'pre-ai');
     const adapter = createAIAdapter(aiConfig.apiModel, aiConfig, aiConfig.apiType);
-    const systemPrompt = mode === 'collab' ? buildCollabPrompt(project) : buildWritingPrompt(project);
+    // Token-saving levels: balanced/aggressive trim the injected project
+    // context and cap oversized tool results kept in the conversation.
+    const compactContext = compactContextLevel(aiConfig.tokenSaving);
+    const TOOL_RESULT_LIMITS = { balanced: 8000, aggressive: 3000 };
+    const toolResultLimit = TOOL_RESULT_LIMITS[aiConfig.tokenSaving] || 0;
+    const systemPrompt = mode === 'collab'
+      ? buildCollabPrompt(project, { compact: compactContext })
+      : buildWritingPrompt(project, { compact: compactContext });
 
     res.setHeader('Content-Type', 'text/event-stream');
     res.setHeader('Cache-Control', 'no-cache');
@@ -285,7 +319,8 @@ router.post('/ai/chat/stream', async (req, res) => {
           });
 
           // Add tool result to conversation for next round (OpenAI format — adapter handles conversion)
-          conversation.push({ role: 'tool', tool_call_id: tc.id, content: JSON.stringify(toolResult) });
+          const conversationToolResult = truncateToolResult(JSON.stringify(toolResult), toolResultLimit);
+          conversation.push({ role: 'tool', tool_call_id: tc.id, content: conversationToolResult });
         }
         if (clientClosed) break;
         // Continue loop
@@ -338,6 +373,7 @@ router.post('/ai/continue', async (req, res) => {
     if (needsApiKey(aiConfig)) {
       return res.status(400).json({ error: NOT_CONFIGURED });
     }
+    backup.maybeAutoBackup(project, 'pre-ai');
 
     if (polishing) {
       if (!chapter?.content?.trim()) {
@@ -368,7 +404,7 @@ router.post('/ai/continue', async (req, res) => {
     const adapter = createAIAdapter(aiConfig.apiModel, aiConfig, aiConfig.apiType);
     // This endpoint streams prose without registering tools — use a prompt that
     // never mentions them, otherwise models emit tool-call markup as text.
-    const systemPrompt = buildContinuePrompt(project);
+    const systemPrompt = buildContinuePrompt(project, { compact: compactContextLevel(aiConfig.tokenSaving) });
 
     res.setHeader('Content-Type', 'text/event-stream');
     res.setHeader('Cache-Control', 'no-cache');
@@ -438,6 +474,8 @@ router.post('/ai/continue', async (req, res) => {
       try {
         const cleaned = stripLeadingChapterHeading(fullContent, { title: chapter?.title });
         const wc = db.countWords(cleaned);
+        // Keep the pre-polish text recoverable from the chapter history.
+        db.snapshotChapterVersion(project, chapterNum, 'ai-polish', '', { skipUnchanged: true });
         db.projectExecute(project,
           "UPDATE chapters SET content = ?, word_count = ?, status = 'writing', updated_at = datetime('now') WHERE num = ?",
           [cleaned, wc, chapterNum]
@@ -457,6 +495,7 @@ router.post('/ai/continue', async (req, res) => {
           : stripLeadingChapterHeading(fullContent, { title: chapter?.title });
         const newContent = (existing?.content || '') + '\n\n' + addition;
         const wc = db.countWords(newContent);
+        db.snapshotChapterVersion(project, chapterNum, 'ai-continue', '', { skipUnchanged: true });
         db.projectExecute(project,
           "UPDATE chapters SET content = ?, word_count = ?, status = 'writing', updated_at = datetime('now') WHERE num = ?",
           [newContent, wc, chapterNum]

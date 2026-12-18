@@ -3,8 +3,10 @@
 // Tauri production: sidecar server runs on 127.0.0.1:3001
 
 import { t } from '@/i18n'
+import type { ChapterVersion, ProjectBackup } from '@/types'
 import {
   toChapter,
+  toChapterVersion,
   toCharacter,
   toClue,
   toForeshadow,
@@ -142,6 +144,22 @@ export const chaptersApi = {
     request(`/${encodeURIComponent(project)}/chapters/${num}`, { method: 'DELETE' }),
 }
 
+export const chapterVersionsApi = {
+  list: async (project: string, num: number): Promise<ChapterVersion[]> =>
+    ((await request(`/${encodeURIComponent(project)}/chapters/${num}/versions`)) as any[]).map(toChapterVersion),
+  create: async (project: string, num: number): Promise<ChapterVersion> =>
+    toChapterVersion(
+      await request(`/${encodeURIComponent(project)}/chapters/${num}/versions`, { method: 'POST', body: {} }),
+    ),
+  get: async (project: string, id: string): Promise<ChapterVersion> =>
+    toChapterVersion(await request(`/${encodeURIComponent(project)}/chapter-versions/${encodeURIComponent(id)}`)),
+  restore: (project: string, id: string) =>
+    request(`/${encodeURIComponent(project)}/chapter-versions/${encodeURIComponent(id)}/restore`, {
+      method: 'POST',
+      body: {},
+    }),
+}
+
 // ─── Volumes ───
 
 export const volumesApi = {
@@ -235,6 +253,28 @@ export const payoffsApi = {
 
 // ─── Relations ───
 
+export const backupsApi = {
+  list: (project: string) =>
+    request(`/${encodeURIComponent(project)}/backups`) as Promise<{
+      trigger: 'auto' | 'manual'
+      backups: ProjectBackup[]
+    }>,
+  create: (project: string) =>
+    request(`/${encodeURIComponent(project)}/backups`, { method: 'POST', body: {} }) as Promise<{
+      skipped: boolean
+      backup: ProjectBackup
+    }>,
+  restore: (project: string, id: string) =>
+    request(`/${encodeURIComponent(project)}/backups/${encodeURIComponent(id)}/restore`, {
+      method: 'POST',
+      body: {},
+    }),
+  remove: (project: string, id: string) =>
+    request(`/${encodeURIComponent(project)}/backups/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+  downloadUrl: (project: string, id: string) =>
+    apiUrl(`/${encodeURIComponent(project)}/backups/${encodeURIComponent(id)}/download`),
+}
+
 export const relationsApi = {
   list: async (project: string) =>
     ((await request(`/${encodeURIComponent(project)}/relations`)) as any[]).map(toRelation),
@@ -244,6 +284,12 @@ export const relationsApi = {
     request(`/${encodeURIComponent(project)}/relations/${encodeURIComponent(id)}`, { method: 'PUT', body: data }),
   remove: (project: string, id: string) =>
     request(`/${encodeURIComponent(project)}/relations/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+  getLayout: (project: string) =>
+    request(`/${encodeURIComponent(project)}/relations/layout`) as Promise<{
+      positions: Record<string, { x: number; y: number }>
+    }>,
+  saveLayout: (project: string, positions: Record<string, { x: number; y: number }>) =>
+    request(`/${encodeURIComponent(project)}/relations/layout`, { method: 'PUT', body: { positions } }),
 }
 
 // ─── Memories ───

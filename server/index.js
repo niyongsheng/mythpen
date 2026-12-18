@@ -7,6 +7,7 @@ const apiRoutes = require('./routes/api');
 const importRoutes = require('./routes/import');
 const aiRoutes = require('./routes/ai');
 const db = require('./db');
+const backup = require('./backup');
 
 const app = express();
 const PORT = process.env.PORT || 3001;
@@ -33,12 +34,11 @@ app.use(
   }),
 );
 // Imports can carry a whole book (~60MB for 20M CJK chars + JSON overhead);
-// every other endpoint keeps the original 10mb limit. Express path matching
-// uses segment boundaries, so `/import` does not cover `/import-ai` — both
-// paths need an explicit parser.
+// AI chat requests can carry up to four pasted images whose base64 inflates
+// them by ~33%, so every other endpoint gets a 32mb limit.
 app.use('/api/projects/import', express.json({ limit: '128mb' }));
 app.use('/api/projects/import-ai', express.json({ limit: '128mb' }));
-app.use(express.json({ limit: '10mb' }));
+app.use(express.json({ limit: '32mb' }));
 
 // ─── Request logging ───
 app.use((req, res, next) => {
@@ -113,6 +113,12 @@ function gracefulShutdown() {
   if (shuttingDown) return;
   shuttingDown = true;
   console.log('\n  🛑 Shutting down Mythpen API Server gracefully...');
+  // Create a final backup for open projects when automatic backup is enabled.
+  try {
+    backup.backupOpenProjectsOnShutdown();
+  } catch (e) {
+    console.warn('[Server] Shutdown backup failed:', e.message);
+  }
   // Flush pending SQLite writes before the process exits.
   try {
     db.closeAllDatabases();
@@ -234,6 +240,7 @@ initDatabase()
     // Bind loopback only: the API can read/write project files and must never
     // be reachable from the LAN.
     startListening();
+    backup.startBackupScheduler();
   })
   .catch(err => {
     console.error('❌ Failed to initialise database:', err);

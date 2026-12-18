@@ -26,9 +26,11 @@ const DEFAULT_SETTINGS: AppSettings = {
   editorFontFamily: "'Noto Serif SC', 'Source Han Serif SC', 'STSong', Georgia, serif",
   aiFontSize: 13,
   aiChatStyle: 'float',
+  aiTokenSaving: 'off',
   autoSaveInterval: 30,
   soundEffect: 'chime',
   backupEnabled: true,
+  backupTrigger: 'auto',
   anonymousStats: true,
   accentColor: '#c9a96e',
   maxOutputTokens: 393216,
@@ -96,6 +98,11 @@ export const useSettingsStore = create<SettingsState>((set, get) => ({
       merged.editorFontFamily = get().settings.editorFontFamily
       merged.aiFontSize = get().settings.aiFontSize
       merged.aiChatStyle = get().settings.aiChatStyle
+      // Token saving affects the server too, so adopt the persisted server value.
+      const serverTokenSaving = serverSettings.ai_token_saving
+      merged.aiTokenSaving = ['off', 'light', 'balanced', 'aggressive'].includes(serverTokenSaving)
+        ? serverTokenSaving
+        : get().settings.aiTokenSaving
       merged.accentColor = get().settings.accentColor
       // Sound is a per-device preference; never overwrite it with server defaults.
       merged.soundEffect = get().settings.soundEffect
@@ -108,6 +115,8 @@ export const useSettingsStore = create<SettingsState>((set, get) => ({
       // Auto-save can be disabled (0); prefer the persisted server value.
       const serverAutoSave = Number(serverSettings.auto_save_interval)
       merged.autoSaveInterval = Number.isFinite(serverAutoSave) ? serverAutoSave : get().settings.autoSaveInterval
+      // Backup trigger affects the server scheduler, so adopt the persisted value.
+      merged.backupTrigger = serverSettings.backup_trigger === 'manual' ? 'manual' : 'auto'
       // Preserve per-provider API keys from local state (server only has one api_key slot)
       merged.apiKeyDeepseek = get().settings.apiKeyDeepseek || DEFAULT_SETTINGS.apiKeyDeepseek
       merged.apiKeyAnthropic = get().settings.apiKeyAnthropic || DEFAULT_SETTINGS.apiKeyAnthropic
@@ -144,8 +153,10 @@ export const useSettingsStore = create<SettingsState>((set, get) => ({
         editorFontFamily: 'editor_font_family',
         aiFontSize: 'ai_font_size',
         aiChatStyle: 'ai_chat_style',
+        aiTokenSaving: 'ai_token_saving',
         autoSaveInterval: 'auto_save_interval',
         backupEnabled: 'backup_enabled',
+        backupTrigger: 'backup_trigger',
         accentColor: 'accent_color',
         anonymousStats: 'anonymous_stats',
       }

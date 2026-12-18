@@ -64,9 +64,52 @@ const STYLE_GUIDANCE = {
 // `toolHints: false` keeps tool names out of the prompt entirely — required for
 // tool-less requests such as /api/ai/continue, where mentioning them makes the
 // model emit tool-call markup as literal text.
-function buildProjectContext(projectName, { toolHints = true } = {}) {
+// Per-section context limits. `compact` is false (full), 'balanced' (light
+// trim) or 'aggressive' (strong trim); the AI can still fetch full records
+// with list_* / get_* tools when it needs more.
+const CONTEXT_LIMITS = {
+  full: {
+    recentChapters: 60,
+    chars: 50,
+    world: 24,
+    foreshadows: 20,
+    science: 20,
+    relations: 20,
+    timeline: 10,
+    clues: 10,
+    memories: 10,
+    payoffs: 25,
+  },
+  balanced: {
+    recentChapters: 30,
+    chars: 30,
+    world: 16,
+    foreshadows: 12,
+    science: 12,
+    relations: 12,
+    timeline: 8,
+    clues: 8,
+    memories: 8,
+    payoffs: 15,
+  },
+  aggressive: {
+    recentChapters: 12,
+    chars: 15,
+    world: 10,
+    foreshadows: 8,
+    science: 8,
+    relations: 8,
+    timeline: 5,
+    clues: 5,
+    memories: 5,
+    payoffs: 10,
+  },
+};
+
+function buildProjectContext(projectName, { toolHints = true, compact = false } = {}) {
   try {
     const pdb = db.getProjectDb(projectName);
+    const LIMITS = CONTEXT_LIMITS[compact] || CONTEXT_LIMITS.full;
     const meta = {};
     pdb.prepare('SELECT key, value FROM project_meta').all().forEach(m => meta[m.key] = m.value);
     const genres = pdb.prepare('SELECT genre FROM project_genres').all().map(g => g.genre);
@@ -82,7 +125,7 @@ function buildProjectContext(projectName, { toolHints = true } = {}) {
       'SELECT num, title, outline, status FROM chapters ORDER BY num LIMIT 3'
     ).all();
     const recentChapters = pdb.prepare(
-      'SELECT num, title, outline, status FROM chapters ORDER BY num DESC LIMIT 60'
+      `SELECT num, title, outline, status FROM chapters ORDER BY num DESC LIMIT ${LIMITS.recentChapters}`
     ).all().reverse();
     const chapterMap = new Map();
     for (const ch of [...firstChapters, ...recentChapters]) chapterMap.set(ch.num, ch);
@@ -105,43 +148,44 @@ function buildProjectContext(projectName, { toolHints = true } = {}) {
       `SELECT name, species, age, gender, role, personality, background, notes
        FROM characters
        ORDER BY CASE role WHEN 'major' THEN 0 WHEN 'minor' THEN 1 WHEN 'extra' THEN 2 ELSE 3 END, name
-       LIMIT 50`,
+       LIMIT ${LIMITS.chars}`,
     ).all();
     const totalChars = pdb.prepare('SELECT COUNT(*) as c FROM characters').get().c;
     const worldEntries = pdb.prepare(
-      'SELECT category, name, description FROM world_entries ORDER BY category, name LIMIT 24'
+      `SELECT category, name, description FROM world_entries ORDER BY category, name LIMIT ${LIMITS.world}`
     ).all();
     const foreshadows = pdb.prepare(
-      "SELECT * FROM foreshadows WHERE status IN ('planted','progressing') ORDER BY CASE priority WHEN 'high' THEN 0 WHEN 'normal' THEN 1 ELSE 2 END, created_at LIMIT 20"
+      `SELECT * FROM foreshadows WHERE status IN ('planted','progressing') ORDER BY CASE priority WHEN 'high' THEN 0 WHEN 'normal' THEN 1 ELSE 2 END, created_at LIMIT ${LIMITS.foreshadows}`
     ).all();
     // Settings, relations and continuity data are central for genre fiction.
     // Keep each section bounded; the AI can page through the full lists with
     // the corresponding list_* tools when it needs more.
     const scienceEntries = pdb.prepare(
-      'SELECT label, category, name, description FROM science_entries ORDER BY sort_order, category, name LIMIT 20'
+      `SELECT label, category, name, description FROM science_entries ORDER BY sort_order, category, name LIMIT ${LIMITS.science}`
     ).all();
     const relations = pdb.prepare(`
-      SELECT ca.name AS character_a, cb.name AS character_b, cr.relation_type, cr.intensity
+      SELECT ca.name AS character_a, cb.name AS character_b, cr.relation_type, cr.intensity,
+             cr.direction, cr.start_chapter, cr.end_chapter
       FROM character_relations cr
       JOIN characters ca ON ca.id = cr.character_a_id
       JOIN characters cb ON cb.id = cr.character_b_id
       ORDER BY cr.intensity DESC, ca.name
-      LIMIT 20
+      LIMIT ${LIMITS.relations}
     `).all();
     const timelineEvents = pdb.prepare(
-      'SELECT year, title, description, importance FROM timeline_events ORDER BY importance DESC, year LIMIT 10'
+      `SELECT year, title, description, importance FROM timeline_events ORDER BY importance DESC, year LIMIT ${LIMITS.timeline}`
     ).all();
     const clues = pdb.prepare(
-      'SELECT title, kind, description FROM clue_board WHERE resolved = 0 ORDER BY created_at DESC LIMIT 10'
+      `SELECT title, kind, description FROM clue_board WHERE resolved = 0 ORDER BY created_at DESC LIMIT ${LIMITS.clues}`
     ).all();
     const memories = pdb.prepare(
-      'SELECT category, content FROM memories ORDER BY created_at DESC LIMIT 10'
+      `SELECT category, content FROM memories ORDER BY created_at DESC LIMIT ${LIMITS.memories}`
     ).all();
     // Include released payoffs too: both writing and payoff design need the
     // existing rhythm to avoid clustering new payoffs on the same chapters.
     const payoffs = powerFantasy
       ? pdb.prepare(
-          "SELECT * FROM payoff_points WHERE status != 'abandoned' ORDER BY COALESCE(NULLIF(payoff_chapter, 0), 999999), created_at LIMIT 25"
+          `SELECT * FROM payoff_points WHERE status != 'abandoned' ORDER BY COALESCE(NULLIF(payoff_chapter, 0), 999999), created_at LIMIT ${LIMITS.payoffs}`
         ).all()
       : [];
 
@@ -199,22 +243,28 @@ ${payoffs.length ? payoffs.map(p => `[${p.status}/${p.type}/强度${p.intensity}
 角色列表${charNote}:
 ${chars.length ? chars.map(c => `- ${c.name}（${c.species ? `${c.species}，` : ''}${CHARACTER_ROLE_LABELS[c.role] || '未定位'}，${/^\d+$/.test(String(c.age || '').trim()) ? `${c.age}岁` : (c.age || '?')}，${c.gender || '?'}）：${clip(c.personality, 70)} ${clip(c.background, 100)}${c.notes ? `｜备注：${clip(c.notes, 100)}` : ''}`).join('\n') : '（暂无）'}
 
-世界观设定（最多 24 条）:
+世界观设定（最多 ${LIMITS.world} 条）:
 ${worldEntries.length ? worldEntries.map(w => `- [${w.category}] ${w.name}：${clip(w.description, 140)}`).join('\n') : '（暂无）'}
 
-设定体系（最多 20 条）:
+设定体系（最多 ${LIMITS.science} 条）:
 ${scienceEntries.length ? scienceEntries.map(s => `- [${s.category || '未分类'}/${s.label}] ${s.name}：${clip(s.description, 140)}`).join('\n') : '（暂无）'}
 
-角色关系（最多 20 条）:
-${relations.length ? relations.map(r => `- ${r.character_a} → ${r.character_b}：${r.relation_type}${r.intensity ? `（强度${r.intensity}）` : ''}`).join('\n') : '（暂无）'}
+角色关系（最多 ${LIMITS.relations} 条）:
+${relations.length ? relations.map(r => {
+      const arrow = r.direction === 'b_to_a' ? '←' : r.direction === 'both' ? '↔' : '→';
+      const span = r.start_chapter || r.end_chapter
+        ? `（${r.start_chapter ? `第${r.start_chapter}章起` : ''}${r.start_chapter && r.end_chapter ? '，' : ''}${r.end_chapter ? `至第${r.end_chapter}章` : ''}）`
+        : '';
+      return `- ${r.character_a} ${arrow} ${r.character_b}：${r.relation_type}${r.intensity ? `（强度${r.intensity}）` : ''}${span}`;
+    }).join('\n') : '（暂无）'}
 
-时间线（最多 10 条）:
+时间线（最多 ${LIMITS.timeline} 条）:
 ${timelineEvents.length ? timelineEvents.map(e => `- [${e.year}] ${e.title}：${clip(e.description, 110)}`).join('\n') : '（暂无）'}
 
-待解决线索（最多 10 条）:
+待解决线索（最多 ${LIMITS.clues} 条）:
 ${clues.length ? clues.map(c => `- [${c.kind}] ${c.title}：${clip(c.description, 110)}`).join('\n') : '（暂无）'}
 
-创作记忆（最近 10 条）:
+创作记忆（最近 ${LIMITS.memories} 条）:
 ${memories.length ? memories.map(m => `- [${m.category}] ${clip(m.content, 110)}`).join('\n') : '（暂无）'}
 
 卷结构:

@@ -29,7 +29,7 @@ let configDb;    // wrapped config database
 // ═══════════════════════════════════════════════════════════════
 
 const CONFIG_SCHEMA_VERSION = 3;
-const PROJECT_SCHEMA_VERSION = 15;
+const PROJECT_SCHEMA_VERSION = 17;
 
 // ═══════════════════════════════════════════════════════════════
 // sql.js wrapper — provides a better-sqlite3-compatible API
@@ -82,6 +82,10 @@ function _wrapDb(db, filePath) {
   let dirty = false;
   let flushTimer = null;
   let lastFlushError = null;
+  // Monotonic counter for the backup scheduler: any write bumps it so the
+  // scheduler can tell when an open project has changed since the last backup.
+  let mutationVersion = 0;
+  let lastMutationAt = 0;
 
   function _flushSync(throwOnError = false) {
     if (flushTimer) { clearTimeout(flushTimer); flushTimer = null; }
@@ -102,6 +106,8 @@ function _wrapDb(db, filePath) {
 
   function _scheduleFlush() {
     dirty = true;
+    mutationVersion++;
+    lastMutationAt = Date.now();
     if (!flushTimer) {
       flushTimer = setTimeout(() => {
         flushTimer = null;
@@ -192,6 +198,19 @@ function _wrapDb(db, filePath) {
 
     getLastFlushError() {
       return lastFlushError;
+    },
+
+    getMutationVersion() {
+      return mutationVersion;
+    },
+
+    getLastMutationAt() {
+      return lastMutationAt;
+    },
+
+    resetMutationTracking() {
+      mutationVersion = 0;
+      lastMutationAt = 0;
     },
 
     close() {
@@ -332,6 +351,68 @@ function peekProjectSchemaVersion(rawDb) {
   }
 }
 
+/**
+ * Read-only probe of a project DB file (used to validate backups before
+ * restoring). Returns integrity, schema version and basic counts.
+ */
+function inspectProjectFile(filePath) {
+  let raw;
+  try {
+    raw = _loadDb(filePath);
+  } catch (e) {
+    return { ok: false, error: e.message, schemaVersion: 0, integrity: `error: ${e.message}`, name: '', wordCount: 0, chapterCount: 0 };
+  }
+  try {
+    const schemaVersion = peekProjectSchemaVersion(raw);
+    let integrity = 'ok';
+    try {
+      const res = raw.exec('PRAGMA integrity_check');
+      const first = res?.[0]?.values?.[0]?.[0];
+      integrity = String(first ?? 'ok').toLowerCase();
+    } catch (e) {
+      integrity = `error: ${e.message}`;
+    }
+    let name = '';
+    let wordCount = 0;
+    try {
+      const stmt = raw.prepare("SELECT key, value FROM project_meta WHERE key IN ('name','word_count')");
+      while (stmt.step()) {
+        const row = stmt.getAsObject();
+        if (row.key === 'name') name = row.value || '';
+        if (row.key === 'word_count') wordCount = parseInt(row.value || '0', 10) || 0;
+      }
+      stmt.free();
+    } catch { /* project_meta missing */ }
+    let chapterCount = 0;
+    try {
+      const stmt = raw.prepare('SELECT COUNT(*) AS c FROM chapters');
+      if (stmt.step()) chapterCount = stmt.getAsObject().c || 0;
+      stmt.free();
+    } catch { /* chapters table missing */ }
+    return {
+      ok: integrity === 'ok' && schemaVersion > 0,
+      schemaVersion,
+      integrity,
+      name,
+      wordCount,
+      chapterCount,
+    };
+  } finally {
+    try { raw.close(); } catch { /* ignore */ }
+  }
+}
+
+/** Currently open project connections, for the backup scheduler. */
+function listOpenProjects() {
+  const rows = dbQuery('SELECT name, file_path FROM recent_projects');
+  const result = [];
+  for (const row of rows) {
+    const handle = projectConnections.get(row.file_path);
+    if (handle) result.push({ name: row.name, filePath: row.file_path, handle });
+  }
+  return result;
+}
+
 function runMigrations(db, migrations, targetVersion, getVersionFn, setVersionFn) {
   const currentVersion = getVersionFn(db);
   if (currentVersion > targetVersion) throw schemaTooNewError(currentVersion, targetVersion);
@@ -358,12 +439,14 @@ const SETTING_SCHEMA = {
   editor_font_size: { type: 'number', default: 17, min: 14, max: 24 },
   ai_font_size: { type: 'number', default: 13, min: 12, max: 20 },
   ai_chat_style: { type: 'enum', values: ['float', 'dock'], default: 'float' },
+  ai_token_saving: { type: 'enum', values: ['off', 'light', 'balanced', 'aggressive'], default: 'off' },
   editor_font_family: {
     type: 'string',
     default: "'Noto Serif SC', 'Source Han Serif SC', 'STSong', Georgia, serif",
   },
   auto_save_interval: { type: 'number', default: 30, min: 0, max: 3600 },
   backup_enabled: { type: 'boolean', default: true },
+  backup_trigger: { type: 'enum', values: ['auto', 'manual'], default: 'auto' },
   accent_color: { type: 'string', default: '#c9a96e' },
   anonymous_stats: { type: 'boolean', default: true },
 };
@@ -536,7 +619,7 @@ function isProjectOpen(filePath) {
   return projectConnections.has(filePath);
 }
 
-function openProjectDb(filePath) {
+function openProjectDb(filePath, options = {}) {
   const existing = projectConnections.get(filePath);
   if (existing) {
     // Refresh LRU position.
@@ -552,9 +635,20 @@ function openProjectDb(filePath) {
     db.close();
     throw schemaTooNewError(rawVersion, PROJECT_SCHEMA_VERSION);
   }
+  // Keep a copy of the pre-migration database so an upgrade can be undone.
+  if (rawVersion > 0 && rawVersion < PROJECT_SCHEMA_VERSION && !options.skipPreMigrationBackup) {
+    try {
+      require('./backup').backupBeforeMigration(filePath, rawVersion);
+    } catch (e) {
+      console.warn('[Backup] Pre-migration backup failed:', e.message);
+    }
+  }
   db.run('PRAGMA foreign_keys = ON');
   const wrapped = _wrapDb(db, filePath);
   migrateProject(wrapped);
+  // Opening/migrating a project is not a user edit: let the backup scheduler
+  // measure changes from actual API writes after this point.
+  wrapped.resetMutationTracking();
   projectConnections.set(filePath, wrapped);
   if (projectConnections.size > MAX_OPEN_PROJECTS) {
     const [oldestPath, oldest] = projectConnections.entries().next().value;
@@ -972,6 +1066,50 @@ const projectMigrations = [
       // column already exists — ignore
     }
   },
+  // v15 → v16: pasted image attachments stored with a chat message as a JSON
+  // array of { name, mime, data } (base64, no data: prefix).
+  (db) => {
+    try {
+      db.exec("ALTER TABLE chat_messages ADD COLUMN attachments TEXT NOT NULL DEFAULT '[]'");
+    } catch (e) {
+      // column already exists — ignore
+    }
+  },
+  // v16 → v17: chapter version history, persisted relation-graph node layout,
+  // and relation direction / chapter-span fields.
+  (db) => {
+    db.exec(`
+      CREATE TABLE IF NOT EXISTS chapter_versions (
+        id          TEXT PRIMARY KEY,
+        chapter_id  INTEGER REFERENCES chapters(id) ON DELETE CASCADE,
+        chapter_num INTEGER NOT NULL,
+        title       TEXT NOT NULL DEFAULT '',
+        content     TEXT NOT NULL DEFAULT '',
+        word_count  INTEGER NOT NULL DEFAULT 0,
+        source      TEXT NOT NULL DEFAULT 'manual',
+        label       TEXT NOT NULL DEFAULT '',
+        created_at  TEXT NOT NULL DEFAULT (datetime('now'))
+      );
+      CREATE INDEX IF NOT EXISTS idx_chapter_versions_chapter ON chapter_versions(chapter_id, created_at DESC);
+      CREATE TABLE IF NOT EXISTS character_positions (
+        character_id TEXT PRIMARY KEY REFERENCES characters(id) ON DELETE CASCADE,
+        x            REAL NOT NULL,
+        y            REAL NOT NULL,
+        updated_at   TEXT NOT NULL DEFAULT (datetime('now'))
+      );
+    `);
+    for (const sql of [
+      "ALTER TABLE character_relations ADD COLUMN direction TEXT NOT NULL DEFAULT 'both'",
+      'ALTER TABLE character_relations ADD COLUMN start_chapter INTEGER DEFAULT NULL',
+      'ALTER TABLE character_relations ADD COLUMN end_chapter INTEGER DEFAULT NULL',
+    ]) {
+      try {
+        db.exec(sql);
+      } catch (e) {
+        // column already exists — ignore
+      }
+    }
+  },
 ];
 
 const getProjectVersion = makeVersionGetter('project_meta');
@@ -1043,6 +1181,49 @@ function recalculateWordCount(projectName) {
   const total = projectGet(projectName, 'SELECT SUM(word_count) as total FROM chapters')?.total || 0;
   projectExecute(projectName, "UPDATE project_meta SET value = ? WHERE key = 'word_count'", [String(total)]);
   projectExecute(projectName, "UPDATE project_meta SET value = ? WHERE key = 'updated_at'", [new Date().toISOString()]);
+}
+
+const MAX_CHAPTER_VERSIONS = 20;
+
+/**
+ * Snapshot the current chapter body into chapter_versions.
+ * Returns the inserted metadata row, or null when the chapter does not exist.
+ * Auto snapshots pass { skipUnchanged: true } to skip empty/duplicate bodies.
+ */
+function snapshotChapterVersion(projectName, chapterNum, source = 'manual', label = '', options = {}) {
+  const chapter = projectGet(projectName, 'SELECT id, num, title, content FROM chapters WHERE num = ?', [chapterNum]);
+  if (!chapter) return null;
+  const content = chapter.content || '';
+  if (options.skipUnchanged) {
+    if (!content.trim()) return null;
+    const latest = projectGet(
+      projectName,
+      'SELECT content FROM chapter_versions WHERE chapter_id = ? ORDER BY created_at DESC, rowid DESC LIMIT 1',
+      [chapter.id]
+    );
+    if (latest && (latest.content || '') === content) return null;
+  }
+  const id = randomUUID();
+  projectExecute(
+    projectName,
+    `INSERT INTO chapter_versions (id, chapter_id, chapter_num, title, content, word_count, source, label)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+    [id, chapter.id, chapter.num, chapter.title || '', content, countWords(content), source, label || '']
+  );
+  // Keep history bounded per chapter.
+  projectExecute(
+    projectName,
+    `DELETE FROM chapter_versions
+     WHERE chapter_id = ? AND id NOT IN (
+       SELECT id FROM chapter_versions WHERE chapter_id = ? ORDER BY created_at DESC, rowid DESC LIMIT ${MAX_CHAPTER_VERSIONS}
+     )`,
+    [chapter.id, chapter.id]
+  );
+  return projectGet(
+    projectName,
+    'SELECT id, chapter_id, chapter_num, title, word_count, source, label, created_at FROM chapter_versions WHERE id = ?',
+    [id]
+  );
 }
 
 // Project names become filenames, so every entry point must apply the same rules.
@@ -1367,6 +1548,7 @@ module.exports = {
   projectTransaction,
   countWords,
   recalculateWordCount,
+  snapshotChapterVersion,
   recordTokenUsage,
   initProjectMeta,
   initProjectGenres,
@@ -1392,6 +1574,8 @@ module.exports = {
   PROJECT_SCHEMA_VERSION,
   schemaTooNewError,
   peekProjectSchemaVersion,
+  inspectProjectFile,
+  listOpenProjects,
   DEFAULT_APP_SETTINGS,
   SETTING_SCHEMA,
   normalizeSetting,
