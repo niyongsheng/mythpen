@@ -23,6 +23,14 @@ const WEBSITE_URL = 'https://mythpen.looplooptech.com'
 const GITHUB_URL = 'https://github.com/niyongsheng/mythpen'
 const SPONSOR_URL = 'https://ifdian.net/a/nico2026'
 const QQ_GROUP_URL = 'https://qm.qq.com/q/eQ0DouN9t0'
+const FRIEND_LINKS = [
+  { name: 'Daydreamer 白日梦想家', url: 'https://daydreamer.looplooptech.com' },
+  { name: 'AudioScript 声稿', url: 'https://audioscript.looplooptech.com' },
+  { name: 'CopyCraft 字帖工坊', url: 'https://copycraft.looplooptech.com' },
+  { name: 'PinShell', url: 'https://pinshell.looplooptech.com' },
+  { name: 'Moler', url: 'https://moler.looplooptech.com' },
+  { name: 'ARCC', url: 'https://niyongsheng.github.io/arcc/' },
+]
 
 // Hidden version-cell easter egg: seven quick clicks celebrate with confetti.
 const EASTER_EGG_CLICKS = 7
@@ -278,17 +286,20 @@ export function About() {
               onOpen={handleOpenQqGroup}
             />
 
-            {/* Tech Stack */}
+            {/* Indie Software */}
             <div className="bg-[var(--canvas-card)] border border-[var(--hairline)] rounded-lg p-4">
-              <div className="text-[14px] text-[var(--ink)] mb-2">{t('about.techStack')}</div>
+              <div className="text-[14px] text-[var(--ink)] mb-2">{t('about.indieSoftware')}</div>
               <div className="flex flex-wrap gap-2">
-                {['Tauri v2', 'Express 5', 'React 19', 'TypeScript', 'SQLite', 'Tailwind CSS'].map((tech) => (
-                  <span
-                    key={tech}
-                    className="px-2.5 py-1 text-[12px] rounded-full bg-[var(--canvas-elevated)] text-[var(--ink-mute)] border border-[var(--hairline)]"
+                {FRIEND_LINKS.map((link) => (
+                  <button
+                    key={link.url}
+                    type="button"
+                    title={link.url}
+                    className="px-2.5 py-1 text-[12px] rounded-full bg-[var(--canvas-elevated)] text-[var(--ink-mute)] border border-[var(--hairline)] hover:text-[var(--accent-gold)] hover:border-[var(--accent-gold)] transition-colors cursor-pointer"
+                    onClick={() => openExternal(link.url)}
                   >
-                    {tech}
-                  </span>
+                    {link.name}
+                  </button>
                 ))}
               </div>
             </div>
