@@ -708,6 +708,10 @@ to { opacity: 1; transform: scale(1); }
         <span data-i18n="download.baiduLabel">国内用户可通过百度网盘下载：</span>
         <a href="https://pan.baidu.com/s/1In8XzlRayUNuBlKCB4-JMQ?pwd=n63e" target="_blank" rel="noopener" data-i18n="download.baiduLink">Mythpen（提取码 n63e）</a>
       </p>
+      <p class="download-alt">
+        <span data-i18n="download.tryLabel">暂不安装桌面端？</span>
+        <a href="https://socialistic.ai/zh/skill/mythpen-374a48?utm_source=github&utm_medium=host_page&utm_campaign=20261213-chinese-novel-gen-skill-authors&utm_content=hyperlink" target="_blank" rel="noopener" data-i18n="download.tryLink">在浏览器中直接试跑「角色 + 伏笔 + 大纲 → 写章」</a>
+      </p>
       <div class="hero-subtitle">
         <span><svg class="check" viewBox="0 0 24 24" fill="none" stroke="currentColor"><polyline points="20 6 9 17 4 12"/></svg> <span data-i18n="hero.tagLocal">本地优先</span></span>
         <span><svg class="check" viewBox="0 0 24 24" fill="none" stroke="currentColor"><polyline points="20 6 9 17 4 12"/></svg> <span data-i18n="hero.tagPrivacy">隐私安全</span></span>
@@ -1376,6 +1380,8 @@ const i18n = {
     'cta.desc': '免费下载 Mythpen，写下你的第一部作品。本地数据，隐私无忧。',
     'download.baiduLabel': '国内用户可通过百度网盘下载：',
     'download.baiduLink': 'Mythpen（提取码 n63e）',
+    'download.tryLabel': '暂不安装桌面端？',
+    'download.tryLink': '在浏览器中直接试跑「角色 + 伏笔 + 大纲 → 写章」',
     'group.label': '遇到问题，或想和作者交流创作经验？',
     'group.join': '加入 QQ 群聊',
     'footer.tagline': 'AI 辅助小说创作桌面软件',
@@ -1470,6 +1476,8 @@ const i18n = {
     'cta.desc': 'Download Mythpen for free and write your first work. Local data, total privacy.',
     'download.baiduLabel': 'In China? Download via Baidu Netdisk:',
     'download.baiduLink': 'Mythpen (code: n63e)',
+    'download.tryLabel': 'Prefer to try before installing?',
+    'download.tryLink': 'Run the character, foreshadowing, outline & chapter flow online',
     'group.label': 'Questions, or want to talk writing with the author?',
     'group.join': 'Join the QQ group',
     'footer.tagline': 'AI-Assisted Novel Writing Desktop App',
@@ -1608,6 +1616,12 @@ function applyLanguage() {
     if (langData[key]) {
       el.textContent = langData[key];
     }
+  });
+  const tryHref = currentLang === 'en'
+    ? 'https://socialistic.ai/en/skill/mythpen-374a48?utm_source=github&utm_medium=host_page&utm_campaign=20261213-chinese-novel-gen-skill-authors&utm_content=hyperlink'
+    : 'https://socialistic.ai/zh/skill/mythpen-374a48?utm_source=github&utm_medium=host_page&utm_campaign=20261213-chinese-novel-gen-skill-authors&utm_content=hyperlink';
+  document.querySelectorAll('a[data-i18n="download.tryLink"]').forEach(function(a) {
+    a.href = tryHref;
   });
   // Restart typewriter with new language text
   if (shouldRestartTW && featuresTitle) {
