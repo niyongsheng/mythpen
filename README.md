@@ -47,6 +47,8 @@
 
 ## Quick Start
 
+Before installing dependencies or the desktop app locally, you can [try Mythpen's character, foreshadowing, outline & chapter flow in a browser](https://socialistic.ai/en/skill/mythpen-374a48?utm_source=github&utm_medium=readme&utm_campaign=20261213-chinese-novel-gen-skill-authors&utm_content=hyperlink) (supports a story premise or uploading `.txt` / `.epub` drafts). To run or build locally:
+
 ```bash
 pnpm install        # Install dependencies
 pnpm dev:all        # Start in browser (frontend + backend)
