@@ -47,6 +47,8 @@
 
 ## 快速开始
 
+暂不配置本地 `Node.js` / `pnpm` 环境或下载桌面端，也可以先[在浏览器中试跑 Mythpen（角色 + 伏笔 + 大纲 → 写章）](https://socialistic.ai/zh/skill/mythpen-374a48?utm_source=github&utm_medium=readme&utm_campaign=20261213-chinese-novel-gen-skill-authors&utm_content=hyperlink)（支持输入故事构思或上传 `.txt` / `.epub` 旧稿）。本地桌面版与开发构建请按以下步骤运行：
+
 ```bash
 pnpm install        # 安装依赖
 pnpm dev:all        # 在浏览器中启动（前端 + 后端）
